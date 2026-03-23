@@ -1,0 +1,27 @@
+from langgraph.graph.message import add_messages
+from langchain.messages import AnyMessage
+from typing import TypedDict, Annotated
+from engine.infer_engine import Messages
+
+
+class MessagesState(TypedDict, total=False):
+    # 智能体主机相关信息
+    agent_messages: Annotated[list[AnyMessage], add_messages]
+    agent_times: int
+    vqa_info: str
+    image_path: str
+    # LRM 相关信息
+    lrm_messages: Messages
+    io_ids: tuple[list[int], list[int]]
+    token_dicts: list[dict]
+    # Sentence Parse 相关信息
+    sentences: list[list[dict]]
+    sentences_dict: dict
+    # Claim Extract 相关信息
+    claims: list[dict]
+    # Uncertainty Quantify 相关信息
+    unreliable_claims: list[dict]
+    # Advise Organize 相关信息
+    advises: list
+    # LRM Rethink 相关信息
+    rethink_times: int

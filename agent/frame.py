@@ -1,0 +1,230 @@
+import os
+import transformers
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+from vllm import LLM
+from PIL import Image
+from langgraph.graph import StateGraph, START, END
+from langchain.messages import ToolMessage, AIMessage
+from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
+from agent.state import MessagesState
+from engine.infer_engine import Messages, InferenceEngine
+from engine.beam_search_engine import BeamEngine
+from engine.log_engine import LogEngine
+from nodes.sentence_parse import sentence_parse
+from nodes.claim_extract import ClaimExtractor
+from nodes.entropy_uq import EntropyUQ
+from nodes.ccp_uq import CCPAnalyzer
+from nodes.nli_uq import NLITasklUQ
+from nodes.agent_judge import build_agent_input
+from nodes.lrm_rethink import build_rethink_input
+from tools import *
+from utils import parse_llm_json_output, load_prompts_from_file
+transformers.logging.set_verbosity_error()
+
+
+class Agent:
+    def __init__(self, args, temperature: int = 0):
+        self.args = args
+        # 智能体实例
+        agent_model = ChatOpenAI(
+            model=args.agent_model_name,
+            temperature=temperature,
+            api_key=SecretStr(os.environ['API_KEY']),
+            base_url=os.environ['BASE_URL'])
+        tools = [
+            ChestXRayClassificationTool(cache_dir=args.tool_model_dir, device=args.agent_device),
+            ChestXRaySegmentationTool(cache_dir=args.tool_model_dir, device=args.agent_device),
+            ChestXRayReportGenerationTool(cache_dir=args.hf_model_dir, device=args.agent_device),
+            LlavaMedTool(cache_dir=args.hf_model_dir, device=args.agent_device),
+            WebSearchTool(tavily_api_key=os.environ['TAVILY_API_KEY']),
+        ]
+        self.agent_model = agent_model.bind_tools(tools)
+        self.agent_tools = {tool.name: tool for tool in tools}
+        self.agent = self._build_workflow()
+
+        # 引擎初始化
+        lrm_model = LLM(model=args.lrm_model_name, dtype='bfloat16', max_model_len=args.max_model_len,
+                        tensor_parallel_size=1, gpu_memory_utilization=args.gpu_memory_utilization)
+        self.lrm_engine = InferenceEngine(args, model=lrm_model)
+        self.beam_engine = BeamEngine(model=lrm_model)
+
+        # 其他模块实例
+        self.claim_extractor = ClaimExtractor(args)
+        self.token_level_uq = EntropyUQ()
+        nli_model_name = os.path.join(args.hf_model_dir, 'microsoft/deberta-large-mnli')  # noqa
+        nli_tokenizer = AutoTokenizer.from_pretrained(nli_model_name)  # noqa
+        nli_model = AutoModelForSequenceClassification.from_pretrained(nli_model_name)
+        nli_model.to(args.agent_device).eval()
+        self.claim_level_uq = CCPAnalyzer(nli_tokenizer, nli_model, self.beam_engine)
+        self.context_level_uq = NLITasklUQ(nli_tokenizer, nli_model)
+
+    def _build_workflow(self):
+        agent_builder = StateGraph(MessagesState)  # type: ignore
+
+        # Add nodes
+        agent_builder.add_node('lrm_inference_node', self.lrm_inference_node)  # type: ignore
+        agent_builder.add_node('sentence_parse_node', self.sentence_parse_node)  # type: ignore
+        agent_builder.add_node('claim_extract_node', self.claim_extract_node)  # type: ignore
+        agent_builder.add_node('uncertainty_quantify_node', self.uncertainty_quantify_node)  # type: ignore
+        agent_builder.add_node('agent_judge_node', self.agent_judge_node)  # type: ignore
+        agent_builder.add_node('tool_call_node', self.tool_call_node)  # type: ignore
+        agent_builder.add_node('advise_organize_node', self.advise_organize_node)  # type: ignore
+        agent_builder.add_node('lrm_rethink_node', self.lrm_rethink_node)  # type: ignore
+
+        # Add edges to connect nodes
+        agent_builder.add_edge(start_key=START, end_key='lrm_inference_node')
+        agent_builder.add_edge(start_key='lrm_inference_node', end_key='sentence_parse_node')
+        agent_builder.add_edge(start_key='sentence_parse_node', end_key='claim_extract_node')
+        agent_builder.add_edge(start_key='claim_extract_node', end_key='uncertainty_quantify_node')
+        agent_builder.add_edge(start_key='uncertainty_quantify_node', end_key='agent_judge_node')
+        agent_builder.add_conditional_edges(source='agent_judge_node', path=self.should_call_tool,
+                                            path_map=['tool_call_node', 'advise_organize_node'])
+        agent_builder.add_edge(start_key='tool_call_node', end_key='agent_judge_node')
+        agent_builder.add_conditional_edges(source='advise_organize_node', path=self.should_rethink,
+                                            path_map=['lrm_rethink_node', END])
+        agent_builder.add_conditional_edges(source='lrm_rethink_node', path=self.maximum_rethink,
+                                            path_map=['sentence_parse_node', END])
+
+        # Compile the agent
+        return agent_builder.compile()
+
+    def lrm_inference_node(self, state: MessagesState):
+        lrm_messages = state['lrm_messages']
+        io_text, io_ids, token_dicts = self.lrm_engine.run(lrm_messages)
+        lrm_messages.add(role='assistant', text=io_text[1])
+        return {'lrm_messages': lrm_messages, 'io_ids': io_ids, 'token_dicts': token_dicts}
+
+    @staticmethod
+    def sentence_parse_node(state: MessagesState):
+        token_dicts = state['token_dicts']
+        sentences = sentence_parse(token_dicts)
+        sentences_dict = {}
+        for i, s in enumerate(sentences):
+            sentences_dict.update({f'{i}': ''.join(d['text'] for d in s).strip().replace('\n', '\\n')})
+        return {'sentences': sentences, 'sentences_dict': sentences_dict}
+
+    def claim_extract_node(self, state: MessagesState):
+        sentences_dict = state['sentences_dict']
+        claims = self.claim_extractor.run(sentences_dict)
+        return {'claims': claims}
+
+    def uncertainty_quantify_node(self, state: MessagesState):
+        """
+        实现 Uncertainty Quantification (UQ)，分为三个层次：
+        1. token-level UQ: 计算所有 token 香农熵的 z-score，找出高熵 token，将相关原子声明标记为不可靠
+        2. claim-level UQ: 计算原句中所有包含在原子声明中的 word 的 CCP 指标，取最小值聚合为原子声明的 CCP 指标，将低指标原子声明标记为不可靠
+        3. context-level UQ: 基于 NLI 模型交叉判定所有原子声明的关系，记录产生矛盾的双方原子声明，将矛盾次数多的原子声明标记为不可靠
+        """
+        token_dicts = state['token_dicts']
+        sentences = state['sentences']
+        claims = state['claims']
+        if not claims:  # 如果 claims 是空列表，则 unreliable_claims 也返回空列表
+            return {'unreliable_claims': []}
+        input_ids, output_ids = state['io_ids']
+        unreliable_claim_ids = set()
+        unreliable_claim_ids.update(self.token_level_uq.run(token_dicts, sentences, claims))
+        unreliable_claim_ids.update(self.claim_level_uq.run(sentences, claims, input_ids, output_ids))
+        unreliable_claim_ids.update(self.context_level_uq.run(claims))
+        unreliable_claims = [claims[i] for i in sorted(unreliable_claim_ids)]
+        return {'unreliable_claims': unreliable_claims}
+
+    def agent_judge_node(self, state: MessagesState):
+        """找出 incorrect claims，response.content 为 dict[str, str]"""
+        if not state['unreliable_claims']:
+            response = AIMessage('')
+        else:
+            messages = build_agent_input(state, self.args.prompt_file)
+            response = self.agent_model.invoke(messages)
+        return {'agent_messages': [response], 'agent_times': state.get('agent_times', 0) + 1}
+
+    def tool_call_node(self, state: MessagesState):
+        result = []
+        for tool_call in state['agent_messages'][-1].tool_calls:
+            tool = self.agent_tools[tool_call['name']]
+            output = tool.invoke(tool_call['args'])
+            result.append(ToolMessage(tool_call_id=tool_call['id'], content=str(output[0]),
+                                      name=tool_call['name'], status=output[1]['status'],
+                                      additional_kwargs=tool_call['args']))
+        return {'agent_messages': result}
+
+    @staticmethod
+    def advise_organize_node(state: MessagesState):
+        # 获取信息
+        agent_messages = state['agent_messages']
+        sentences_dict = state['sentences_dict']
+        unreliable_claims = state['unreliable_claims']
+
+        # 解析智能体输出的 JSON 内容
+        incorrect_dict = parse_llm_json_output(agent_messages[-1].content)
+        if not incorrect_dict or not isinstance(incorrect_dict, dict):
+            return {'advises': []}  # 如果智能体返回结果经过提取不是有内容的 dict，则 advises 直接为空列表
+
+        # 组织 advises，其中的字典键为 sentence（句子文本）和 mistake（错误原因）
+        advises: list[dict[str, str]] = []
+        for k, v in incorrect_dict.items():
+            if int(k) >= len(unreliable_claims):
+                continue  # 确保智能体返回的字典键不超过 unreliable_claims 的范围
+            incorrect_claim = unreliable_claims[int(k)]
+            sentence_text = sentences_dict[incorrect_claim['sentence']]
+            advises.append({'sentence': sentence_text, 'mistake': v})
+        return {'advises': advises}
+
+    def lrm_rethink_node(self, state: MessagesState):
+        lrm_messages = build_rethink_input(state, self.args.prompt_file)
+        io_text, io_ids, token_dicts = self.lrm_engine.run(lrm_messages)
+        lrm_messages.add(role='assistant', text=io_text[1])
+        del state['agent_messages'], state['agent_times']
+        return {'lrm_messages': lrm_messages, 'io_ids': io_ids, 'token_dicts': token_dicts,
+                'rethink_times': state.get('rethink_times', 0) + 1}
+
+    @staticmethod
+    def should_call_tool(state: MessagesState):
+        if state['agent_messages'][-1].tool_calls:
+            return 'tool_call_node'
+        return 'advise_organize_node'
+
+    @staticmethod
+    def should_rethink(state: MessagesState):
+        if state['advises']:
+            return 'lrm_rethink_node'
+        return END
+
+    def maximum_rethink(self, state: MessagesState):
+        if state['rethink_times'] < self.args.maximum_rethink_times:
+            return 'sentence_parse_node'
+        return END
+
+    def show_agent(self, path='docs/agent_graph.png'):
+        png_bytes = self.agent.get_graph(xray=True).draw_mermaid_png()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'wb') as f:
+            f.write(png_bytes)
+        print(f'Graph saved to {path}')
+
+    def invoke(self, case_id: str, image: str, text: str, qa_info: str, resize: tuple[float, float] = (512, 512)) -> str:
+        # 缩放图像并重命名到缓存目录，防止图像名泄露信息给智能体
+        os.makedirs(self.args.agent_temp_dir, exist_ok=True)
+        target_path = os.path.join(self.args.agent_temp_dir, 'image.png')
+        with Image.open(image) as img:
+            if img.mode != 'L':
+                img = img.convert('L')
+            img.thumbnail(resize, Image.Resampling.LANCZOS)
+            img.save(target_path)
+
+        # 构建 LRM 的输入信息列表，初始化智能体状态
+        lrm_messages = Messages()
+        lrm_messages.add(role='system', text=load_prompts_from_file(self.args.prompt_file)['VQA_system'])
+        lrm_messages.add(role='user', text=text, image=target_path)
+        vqa_info = f'Image: "{target_path}"\n' + qa_info
+        initial_state = MessagesState(lrm_messages=lrm_messages, vqa_info=vqa_info, image_path=target_path)
+
+        log_engine = LogEngine(case_id=case_id)
+        # 使用 .stream() 循环获取每个节点的输出
+        final_output = ''
+        for event in self.agent.stream(initial_state):  # type: ignore
+            for node_name, output in event.items():
+                log_engine.run(node_name=node_name, output=output)
+                if node_name.startswith('lrm_'):
+                    final_output = output['lrm_messages'].data[-1]['content'][0]['text']
+        return final_output

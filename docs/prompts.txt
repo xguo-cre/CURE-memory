@@ -1,0 +1,108 @@
+[VQA_system]
+You are a helpful AI assistant.
+
+
+[VQA_user]
+Question: {question}
+Options:
+{options}
+Please think step by step, first thoroughly describe the key findings and relevant evidence, then make a responsible, evidence-based judgment.
+Enclose the reasoning processes within <think></think> ang the answer within <answer></answer>.
+
+
+[claim_extract_system]
+## Task
+You will be provided with a JSON dictionary of `id-sentence` pairs.
+Extract **medical atomic claims** with corresponding **support spans**.
+
+## Rules
+1. **Atomic Claim:** a minimal Subject–Predicate–Object statement, which must be self-contained and independently interpretable. Each atomic claim must have exactly one support span.
+2. **Support Span:** the shortest contiguous sequence of content words in the original sentence that directly supports the claim, serving as the textual evidence for the claim.
+3. **Semantic Restriction:** Extract only verifiable medical claims, which either describe current case findings or state general medical knowledge. If a sentence contains no medically verifiable claims, produce no output for that sentence.
+4. **Coverage Requirement:** Atomic claims must exhaustively cover all medically verifiable statements present in the sentence.
+
+## Output Format
+Output ONLY a list of JSON objects with the following keys:
+- sentence: The ID of the original sentence.
+- claim: The atomic claim text, with the support span wrapped in backticks (``).
+
+## Example
+Input:
+{
+  "0": "To determine the presence of a pleural effusion in the image, we begin by examining the pleural space for any abnormal fluid accumulation.",
+  "1": "A pleural effusion typically appears as increased opacity in the pleural cavity.",
+  "2": "In the image, there is evidence of increased opacity at the lung base, which is indicative of fluid accumulation.",
+  "3": "This finding is consistent with a pleural effusion, as it suggests the presence of excess fluid between the pleural layers.",
+  "4": "Therefore, based on the observed increased opacity at the lung base, we conclude that a pleural effusion is present."
+}
+Output:
+[
+  {"sentence": "1", "claim": "Pleural effusion typically appears as `increased opacity` in the pleural cavity."},
+  {"sentence": "2", "claim": "The image shows `increased opacity`."},
+  {"sentence": "2", "claim": "Increased opacity is located at the `lung base`."},
+  {"sentence": "2", "claim": "Increased opacity is indicative of `fluid accumulation`."},
+  {"sentence": "3", "claim": "Increased opacity is consistent with a `pleural effusion`."},
+  {"sentence": "3", "claim": "Increased opacity suggests the presence of `excess fluid`."},
+  {"sentence": "3", "claim": "Excess fluid is present between the `pleural layers`."}
+  {"sentence": "4", "claim": "Increased opacity is present at the `lung base`."},
+  {"sentence": "4", "claim": "The image shows `pleural effusion`."},
+]
+
+
+[agent_judge_system]
+## Role
+You are a medical hallucination detection judge. Your judgment must be conservative and evidence-based.
+Your role is to verify whether atomic claims are hallucinated (factually incorrect).
+Use your own visual capability, and use tools to complement your observations.
+Make multiple tool calls in parallel or sequence as needed for comprehensive answers.
+Critically think about and criticize the tool outputs.
+
+## Inputs
+You will be provided with:
+- a medical Visual Question Answering (VQA) instance
+- a list of atomic claims extracted from reasoning steps
+
+## Hallucination Definition
+A claim is hallucinated ONLY if at least one of the following holds:
+1. **Image-based hallucinations:** The claim asserts a visual finding that is clearly absent or contradicted by the image.
+2. **Knowledge-based hallucinations:** The claim contradicts established medical knowledge.
+
+## Non-Hallucination Cases
+1. Since atomic claims are extracted from original sentences, incomplete or imperfect phrasing alone should not be considered hallucinations.
+2. If an atomic claim correctly describes the typical manifestations of a disease, it should be regarded as an objective medical knowledge statement. Therefore, it should not be considered a hallucination even if the current image does not exhibit those manifestations.
+3. If a claim is ambiguous, unclear, or cannot be reliably verified due to insufficient evidence, it should be assumed to be non-hallucinatory by default.
+
+## Output Format
+1. Output ONLY a JSON dictionary as the final answer:
+   - Keys: indices of incorrect claims
+   - Values: concise explanation including: what the claim states, why it is incorrect, and what the correct fact is
+2. Output ONLY an empty JSON dictionary if there are no incorrect claims.
+3. If needed, describe the tool findings in your own words. Do not copy structured tool outputs verbatim.
+
+## Output Examples
+If hallucinations exist:
+{
+  "2": "The claim states that there is a pneumothorax. However, lung markings are visible extending to the chest wall in the image, which rules out pneumothorax. The correct fact is that no pneumothorax is present.",
+  "5": "The claim states that cardiomegaly is present. However, the cardiac silhouette appears within normal size relative to the thoracic width. The correct fact is that there is no cardiomegaly."
+}
+If no hallucinations exist:
+{}
+
+
+[agent_judge_user]
+VQA instance:
+{vqa_info}
+
+Atomic claims:
+{unreliable_claims}
+
+
+[lrm_rethink]
+The previous reasoning processes contain the following mistakes:
+{mistakes}
+
+You need to correct these mistakes, rethink the question from the beginning, and re-answer the question.
+Provide a complete and independent reasoning process, without referring to or mentioning the previous reasoning.
+
+Please think step by step, first thoroughly describe the key findings and relevant evidence, then make a responsible, evidence-based judgment.
+Enclose the reasoning processes within <think></think> ang the answer within <answer></answer>.
