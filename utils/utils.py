@@ -3,7 +3,13 @@ import io
 import re
 import json
 import base64
-from PIL import Image
+
+try:
+    from PIL import Image
+    _PIL_IMPORT_ERROR = None
+except Exception as exc:  # pragma: no cover - exercised by import-time availability checks
+    Image = None  # type: ignore[assignment]
+    _PIL_IMPORT_ERROR = exc
 
 
 def load_prompts_from_file(file_path: str) -> dict[str, str]:
@@ -31,6 +37,8 @@ def load_prompts_from_file(file_path: str) -> dict[str, str]:
 
 
 def encode_base64_image(image_path: str) -> dict:
+    if Image is None:
+        raise RuntimeError(f'Pillow is required to encode images: {_PIL_IMPORT_ERROR}')
     with Image.open(image_path) as img:
         img = img.convert('L')
         buffer = io.BytesIO()

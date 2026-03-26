@@ -1,9 +1,21 @@
-import skimage
-import torch
-import torchvision
-import torchxrayvision as xrv
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr
+from typing import Any
+
+try:
+    import skimage
+    import torch
+    import torchvision
+    import torchxrayvision as xrv
+    _IMPORT_ERROR = None
+except Exception as exc:  # pragma: no cover - exercised via availability checks
+    skimage = None  # type: ignore[assignment]
+    torch = None  # type: ignore[assignment]
+    torchvision = None  # type: ignore[assignment]
+    xrv = None  # type: ignore[assignment]
+    _IMPORT_ERROR = exc
+
+PATHOLOGIES = ', '.join(xrv.datasets.default_pathologies) if xrv is not None else 'pathologies unavailable'
 
 
 class CallArgs(BaseModel):
@@ -21,27 +33,36 @@ class ChestXRayClassificationTool(BaseTool):
     description: str = (
         'A tool that analyzes chest X-ray images and classifies them for 18 different pathologies. '
         'Output a dictionary of pathologies and their predicted probabilities (0 to 1). '
-        'Pathologies include: ') + ', '.join(xrv.datasets.default_pathologies) + '.'
+        'Pathologies include: ') + PATHOLOGIES + '.'
     args_schema: type[BaseModel] = CallArgs
 
-    _device: torch.device = PrivateAttr()
-    _model: xrv.models.DenseNet = PrivateAttr()
-    _transform: torchvision.transforms.Compose = PrivateAttr()
+    _device: Any = PrivateAttr()
+    _model: Any = PrivateAttr(default=None)
+    _transform: Any = PrivateAttr(default=None)
+    _available: bool = PrivateAttr(default=False)
+    _init_error: str | None = PrivateAttr(default=None)
 
     def __init__(self, cache_dir: str, device: str | None = None):
         super().__init__()
+        if _IMPORT_ERROR is not None:
+            self._init_error = f'classification dependencies unavailable: {_IMPORT_ERROR}'
+            return
         if not device:
             device = 'cuda' if torch.cuda.is_available() else 'cpu'
         self._device = torch.device(device)
 
-        model_name: str = 'densenet121-res224-all'
-        self._model = xrv.models.DenseNet(weights=model_name, cache_dir=cache_dir)
-        self._model.to(self._device).eval()
+        try:
+            model_name: str = 'densenet121-res224-all'
+            self._model = xrv.models.DenseNet(weights=model_name, cache_dir=cache_dir)
+            self._model.to(self._device).eval()
 
-        self._transform = torchvision.transforms.Compose([
-            xrv.datasets.XRayCenterCrop(),
-            xrv.datasets.XRayResizer(224)
-        ])
+            self._transform = torchvision.transforms.Compose([
+                xrv.datasets.XRayCenterCrop(),
+                xrv.datasets.XRayResizer(224)
+            ])
+            self._available = True
+        except Exception as exc:
+            self._init_error = str(exc)
 
     def _process_image(self, image_path: str) -> torch.Tensor:
         """
@@ -65,6 +86,8 @@ class ChestXRayClassificationTool(BaseTool):
         Return a tuple containing the classification results (pathologies and their probabilities from 0 to 1)
         and any additional metadata.
         """
+        if not self._available or self._model is None or self._transform is None:
+            return {'error': self._init_error or 'classification tool is unavailable', 'degraded': True}, {'status': 'error'}
         try:
             img = self._process_image(image_path)
             with torch.inference_mode():

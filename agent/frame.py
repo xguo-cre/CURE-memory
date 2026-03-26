@@ -1,4 +1,5 @@
 import os
+import json
 import transformers
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from vllm import LLM
@@ -202,7 +203,49 @@ class Agent:
             f.write(png_bytes)
         print(f'Graph saved to {path}')
 
-    def invoke(self, case_id: str, image: str, text: str, qa_info: str, resize: tuple[float, float] = (512, 512)) -> str:
+    @staticmethod
+    def _safe_json_loads(text: str):
+        try:
+            return json.loads(text)
+        except Exception:
+            return text
+
+    def _summarize_event(self, node_name: str, output: dict) -> dict:
+        summary = {'node': node_name}
+        if node_name.startswith('lrm_') and 'lrm_messages' in output:
+            lrm_messages = output['lrm_messages'].data
+            summary['assistant_text'] = lrm_messages[-1]['content'][0]['text']
+        elif node_name == 'sentence_parse_node':
+            summary['sentence_count'] = len(output.get('sentences_dict', {}))
+            summary['sentences_dict'] = output.get('sentences_dict', {})
+        elif node_name == 'claim_extract_node':
+            summary['claim_count'] = len(output.get('claims', []))
+            summary['claims'] = output.get('claims', [])
+        elif node_name == 'uncertainty_quantify_node':
+            summary['unreliable_claim_count'] = len(output.get('unreliable_claims', []))
+            summary['unreliable_claims'] = output.get('unreliable_claims', [])
+        elif node_name == 'agent_judge_node':
+            agent_message = output['agent_messages'][0]
+            summary['agent_times'] = output.get('agent_times', 0)
+            summary['tool_calls'] = agent_message.tool_calls
+            summary['content'] = parse_llm_json_output(agent_message.content) or agent_message.content
+        elif node_name == 'tool_call_node':
+            tool_messages = []
+            for message in output.get('agent_messages', []):
+                tool_messages.append({
+                    'name': message.name,
+                    'tool_call_id': message.tool_call_id,
+                    'status': message.status,
+                    'args': message.additional_kwargs,
+                    'content': self._safe_json_loads(message.content),
+                })
+            summary['tool_messages'] = tool_messages
+        elif node_name == 'advise_organize_node':
+            summary['advise_count'] = len(output.get('advises', []))
+            summary['advises'] = output.get('advises', [])
+        return summary
+
+    def invoke(self, case_id: str, image: str, text: str, qa_info: str, resize: tuple[float, float] = (512, 512)) -> dict:
         # 缩放图像并重命名到缓存目录，防止图像名泄露信息给智能体
         os.makedirs(self.args.agent_temp_dir, exist_ok=True)
         target_path = os.path.join(self.args.agent_temp_dir, 'image.png')
@@ -222,9 +265,23 @@ class Agent:
         log_engine = LogEngine(case_id=case_id)
         # 使用 .stream() 循环获取每个节点的输出
         final_output = ''
+        trace_steps = []
         for event in self.agent.stream(initial_state):  # type: ignore
             for node_name, output in event.items():
                 log_engine.run(node_name=node_name, output=output)
+                trace_steps.append(self._summarize_event(node_name, output))
                 if node_name.startswith('lrm_'):
                     final_output = output['lrm_messages'].data[-1]['content'][0]['text']
-        return final_output
+        rethink_count = sum(1 for step in trace_steps if step['node'] == 'lrm_rethink_node')
+        tool_call_count = sum(len(step.get('tool_messages', [])) for step in trace_steps if step['node'] == 'tool_call_node')
+        return {
+            'output': final_output,
+            'trace': {
+                'case_id': case_id,
+                'image': target_path,
+                'tool_called': tool_call_count > 0,
+                'tool_call_count': tool_call_count,
+                'rethink_count': rethink_count,
+                'steps': trace_steps,
+            }
+        }

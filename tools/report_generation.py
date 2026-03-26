@@ -1,9 +1,20 @@
 import os
-import torch
 from PIL import Image
-from transformers import BertTokenizer, ViTImageProcessor, VisionEncoderDecoderModel, GenerationConfig
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr
+from typing import Any
+
+try:
+    import torch
+    from transformers import BertTokenizer, ViTImageProcessor, VisionEncoderDecoderModel, GenerationConfig
+    _IMPORT_ERROR = None
+except Exception as exc:  # pragma: no cover - exercised via availability checks
+    torch = None  # type: ignore[assignment]
+    BertTokenizer = None  # type: ignore[assignment]
+    ViTImageProcessor = None  # type: ignore[assignment]
+    VisionEncoderDecoderModel = None  # type: ignore[assignment]
+    GenerationConfig = None  # type: ignore[assignment]
+    _IMPORT_ERROR = exc
 
 
 class CallArgs(BaseModel):
@@ -33,42 +44,49 @@ class ChestXRayReportGenerationTool(BaseTool):
     )
     args_schema: type[BaseModel] = CallArgs
 
-    _device: torch.device = PrivateAttr()
-    _findings_model: VisionEncoderDecoderModel = PrivateAttr()
-    _findings_tokenizer: BertTokenizer = PrivateAttr()
-    _findings_processor: ViTImageProcessor = PrivateAttr()
-    _impression_model: VisionEncoderDecoderModel = PrivateAttr()
-    _impression_tokenizer: BertTokenizer = PrivateAttr()
-    _impression_processor: ViTImageProcessor = PrivateAttr()
+    _device: Any = PrivateAttr()
+    _findings_model: Any = PrivateAttr(default=None)
+    _findings_tokenizer: Any = PrivateAttr(default=None)
+    _findings_processor: Any = PrivateAttr(default=None)
+    _impression_model: Any = PrivateAttr(default=None)
+    _impression_tokenizer: Any = PrivateAttr(default=None)
+    _impression_processor: Any = PrivateAttr(default=None)
     _generation_args: dict[str, object] = PrivateAttr()
+    _available: bool = PrivateAttr(default=False)
+    _init_error: str | None = PrivateAttr(default=None)
 
     def __init__(self, cache_dir: str, device: str | None = None):
         super().__init__()
-        if not device:
-            device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        self._device = torch.device(device)
-
-        # Initialize findings model
-        findings_name = os.path.join(cache_dir, 'IAMJB/chexpert-mimic-cxr-findings-baseline')  # noqa
-        self._findings_model = VisionEncoderDecoderModel.from_pretrained(findings_name)
-        self._findings_model.to(self._device).eval()
-        self._findings_tokenizer = BertTokenizer.from_pretrained(findings_name)
-        self._findings_processor = ViTImageProcessor.from_pretrained(findings_name)
-
-        # Initialize impression model
-        impression_name = os.path.join(cache_dir, 'IAMJB/chexpert-mimic-cxr-impression-baseline')  # noqa
-        self._impression_model = VisionEncoderDecoderModel.from_pretrained(impression_name)
-        self._impression_model.to(self._device).eval()
-        self._impression_tokenizer = BertTokenizer.from_pretrained(impression_name)
-        self._impression_processor = ViTImageProcessor.from_pretrained(impression_name)
-
-        # Default generation arguments
         self._generation_args = {
             'num_return_sequences': 1,
             'max_length': 128,
             'use_cache': True,
-            'beam_width': 2,
+            'num_beams': 2,
         }
+        if _IMPORT_ERROR is not None:
+            self._init_error = f'report generation dependencies unavailable: {_IMPORT_ERROR}'
+            return
+        if not device:
+            device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        self._device = torch.device(device)
+
+        try:
+            # Initialize findings model
+            findings_name = os.path.join(cache_dir, 'IAMJB/chexpert-mimic-cxr-findings-baseline')  # noqa
+            self._findings_model = VisionEncoderDecoderModel.from_pretrained(findings_name)
+            self._findings_model.to(self._device).eval()
+            self._findings_tokenizer = BertTokenizer.from_pretrained(findings_name)
+            self._findings_processor = ViTImageProcessor.from_pretrained(findings_name)
+
+            # Initialize impression model
+            impression_name = os.path.join(cache_dir, 'IAMJB/chexpert-mimic-cxr-impression-baseline')  # noqa
+            self._impression_model = VisionEncoderDecoderModel.from_pretrained(impression_name)
+            self._impression_model.to(self._device).eval()
+            self._impression_tokenizer = BertTokenizer.from_pretrained(impression_name)
+            self._impression_processor = ViTImageProcessor.from_pretrained(impression_name)
+            self._available = True
+        except Exception as exc:
+            self._init_error = str(exc)
 
     def _process_image(self, image_path: str, processor: ViTImageProcessor,
                        model: VisionEncoderDecoderModel) -> torch.Tensor:
@@ -102,6 +120,8 @@ class ChestXRayReportGenerationTool(BaseTool):
 
     def _run(self, image_path: str, **kwargs) -> tuple[dict, dict]:
         """Generate a comprehensive chest X-ray report containing both findings and impression."""
+        if not self._available:
+            return {'error': self._init_error or 'report generation tool is unavailable', 'degraded': True}, {'status': 'error'}
         try:
             # Process image for both models
             findings_pixels = self._process_image(image_path, self._findings_processor, self._findings_model)

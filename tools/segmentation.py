@@ -1,18 +1,30 @@
 import json
-import skimage
 import numpy as np
-import torch
-import torchvision
-import torchxrayvision as xrv
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
+from typing import Any
+
+try:
+    import skimage
+    import torch
+    import torchvision
+    import torchxrayvision as xrv
+    _IMPORT_ERROR = None
+except Exception as exc:  # pragma: no cover - exercised via availability checks
+    skimage = None  # type: ignore[assignment]
+    torch = None  # type: ignore[assignment]
+    torchvision = None  # type: ignore[assignment]
+    xrv = None  # type: ignore[assignment]
+    _IMPORT_ERROR = exc
+
+AVAILABLE_ORGANS = ', '.join(xrv.baseline_models.chestx_det.PSPNet.targets) if xrv is not None else 'unavailable'
 
 
 class CallArgs(BaseModel):
     image_path: str = Field(..., description='Path to the chest X-ray image file')
     organs: list[str] | None = Field(
         None, description='List of organs to segment. If None, all available organs will be segmented. '
-                          'Available organs: ' + ', '.join(xrv.baseline_models.chestx_det.PSPNet.targets))
+                          'Available organs: ' + AVAILABLE_ORGANS)
     # call_reason: str = Field(..., description='The reason for calling this tool')
 
     @field_validator('organs', mode='before')
@@ -57,27 +69,39 @@ class ChestXRaySegmentationTool(BaseTool):
     )
     args_schema: type[BaseModel] = CallArgs
 
-    _device: torch.device = PrivateAttr()
-    _model: xrv.baseline_models.chestx_det.PSPNet = PrivateAttr()
-    _transform: torchvision.transforms.Compose = PrivateAttr()
+    _device: Any = PrivateAttr()
+    _model: Any = PrivateAttr(default=None)
+    _transform: Any = PrivateAttr(default=None)
     _organ_map: dict[str, int] = PrivateAttr()
     _pixel_spacing_mm: float = PrivateAttr()
+    _available: bool = PrivateAttr(default=False)
+    _init_error: str | None = PrivateAttr(default=None)
 
     def __init__(self, cache_dir: str, device: str | None = None):
         super().__init__()
+        if _IMPORT_ERROR is not None:
+            self._init_error = f'segmentation dependencies unavailable: {_IMPORT_ERROR}'
+            self._organ_map = {}
+            self._pixel_spacing_mm = 0.2
+            return
         if not device:
             device = 'cuda' if torch.cuda.is_available() else 'cpu'
         self._device = torch.device(device)
 
-        self._model = xrv.baseline_models.chestx_det.PSPNet(cache_dir=cache_dir)
-        self._model.to(self._device).eval()
+        try:
+            self._model = xrv.baseline_models.chestx_det.PSPNet(cache_dir=cache_dir)
+            self._model.to(self._device).eval()
 
-        self._transform = torchvision.transforms.Compose([
-            xrv.datasets.XRayCenterCrop(),
-            xrv.datasets.XRayResizer(512)
-        ])
+            self._transform = torchvision.transforms.Compose([
+                xrv.datasets.XRayCenterCrop(),
+                xrv.datasets.XRayResizer(512)
+            ])
 
-        self._organ_map = {name: i for i, name in enumerate(xrv.baseline_models.chestx_det.PSPNet.targets)}
+            self._organ_map = {name: i for i, name in enumerate(xrv.baseline_models.chestx_det.PSPNet.targets)}
+            self._available = True
+        except Exception as exc:
+            self._init_error = str(exc)
+            self._organ_map = {}
         self._pixel_spacing_mm = 0.2
 
     def _map_organ(self, organs: list[str] | None) -> list[str]:
@@ -122,7 +146,7 @@ class ChestXRaySegmentationTool(BaseTool):
                                                 order=0, preserve_range=True, anti_aliasing=False)
         full_mask = np.zeros(original_shape)
         full_mask[crop_top : crop_top + crop_size, crop_left : crop_left + crop_size] = resized_mask
-        return full_mask.astype(np.bool)
+        return full_mask.astype(bool)
 
     def _compute_organ_metrics(self, mask: np.ndarray, original_img: np.ndarray,
                                confidence_score: float, precision: int = 2) -> OrganMetrics | None:
@@ -186,6 +210,8 @@ class ChestXRaySegmentationTool(BaseTool):
 
     def _run(self, image_path: str, organs: list[str] | None = None, **kwargs) -> tuple[dict, dict]:
         """Run segmentation analysis for specified organs."""
+        if not self._available or self._model is None or self._transform is None:
+            return {'error': self._init_error or 'segmentation tool is unavailable', 'degraded': True}, {'status': 'error'}
         try:
             organs = self._map_organ(organs)
             img, original_img = self._process_image(image_path)
@@ -194,7 +220,7 @@ class ChestXRaySegmentationTool(BaseTool):
             pred_probs = torch.sigmoid(pred)  # 将预测的 logits 转换为 [0,1] 概率
             pred_masks = pred_probs > 0.5  # 概率 > 0.5 的是前景，否则是背景
             results = self._compute_metrics(original_img, organs, pred_masks, pred_probs)
-            output = {organ: metrics.dict() for organ, metrics in results.items()}
+            output = {organ: metrics.model_dump() for organ, metrics in results.items() if metrics is not None}
             output['metadata'] = {
                 'img_size': original_img.shape,
                 'pixel_spacing_mm': self._pixel_spacing_mm,
