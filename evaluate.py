@@ -3,8 +3,8 @@ from utils import read_json, write_json
 
 def main():
     metadata_file = '/data/processed/MIMIC-CXR-VQA-eval/metadata.json'
-    output_file = 'output.json'
-    save_file = 'metric.json'
+    output_file = 'output_memory_MIMIC.json'
+    save_file = 'metric_memory_MIMIC.json'
 
     gt = {}
     for item in read_json(metadata_file):

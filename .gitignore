@@ -1,0 +1,16 @@
+# Secrets
+docs/api_key.txt
+docs/tavily_api_key.txt
+.env
+.env.*
+
+# Runtime logs and traces
+log/
+
+# Generated outputs that may contain case text, traces, or model responses
+output*.json
+output*.jsonl
+scripts/output*.json
+scripts/output*.jsonl
+memory_flaut/output*.json
+memory_flaut/output*.jsonl

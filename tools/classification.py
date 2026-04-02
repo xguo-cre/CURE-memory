@@ -33,7 +33,10 @@ class ChestXRayClassificationTool(BaseTool):
     description: str = (
         'A tool that analyzes chest X-ray images and classifies them for 18 different pathologies. '
         'Output a dictionary of pathologies and their predicted probabilities (0 to 1). '
-        'Pathologies include: ') + PATHOLOGIES + '.'
+        'Pathologies include: ') + PATHOLOGIES + '. ' + (
+            'This tool has deterministic output for the same image and arguments, '
+            'so there is no need to call it repeatedly if cached results are already available.'
+        )
     args_schema: type[BaseModel] = CallArgs
 
     _device: Any = PrivateAttr()

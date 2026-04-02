@@ -1,15 +1,20 @@
 import argparse
 import os
 from tqdm import tqdm
-from utils import load_prompts_from_file, read_json, read_jsonl, write_json, write_jsonl_line
-
+from utils import load_prompts_from_file, normalize_sample, read_json, read_jsonl, write_json, write_jsonl_line
 
 def parse_args():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--memory', dest='memory', action='store_true')
+    parser.add_argument('--no-memory', dest='memory', action='store_false')
+    parser.set_defaults(memory=False)
+    parser.add_argument('--lrm-only', dest='lrm_only', action='store_true')
+    parser.add_argument('--no-lrm-only', dest='lrm_only', action='store_false')
+    parser.set_defaults(lrm_only=False)
 
     # 数据集和文档参数
-    parser.add_argument('--image_root', type=str, default='/data/processed/MIMIC-CXR-VQA-eval/images')
-    parser.add_argument('--metadata_path', type=str, default='/data/processed/MIMIC-CXR-VQA-eval/metadata.json')
+    parser.add_argument('--image_root', type=str, default='/data/processed/OmniMedVQA-CXR-300/images') #/data/processed/MIMIC-CXR-VQA-eval    /data/processed/OmniMedVQA-CXR-300  /data/processed/MedXpertQA-CXR 
+    parser.add_argument('--metadata_path', type=str, default='/data/processed/OmniMedVQA-CXR-300/metadata.json')
     parser.add_argument('--prompt_file', type=str, default='docs/prompts.txt')
     parser.add_argument('--save_json', type=str, default='output.json')
 
@@ -22,7 +27,7 @@ def parse_args():
 
     # RLM 参数
     # parser.add_argument('--lrm_device', type=str, default='cuda:0')  # 在 vllm 中无效，会默认使用显卡 cuda:0
-    parser.add_argument('--max_model_len', type=int, default=8192)
+    parser.add_argument('--max_model_len', type=int, default=4096)
     parser.add_argument('--gpu_memory_utilization', type=int, default=0.9)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--max_tokens', type=int, default=2048)
@@ -37,7 +42,7 @@ def parse_args():
 
 def configure_runtime_env():
     """Populate runtime env vars lazily so tests can import this module safely."""
-    os.environ.setdefault('CUDA_VISIBLE_DEVICES', '0,1')
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', '0,2')
     os.environ.setdefault('BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
     os.environ.setdefault('HF_HUB_OFFLINE', '1')
 
@@ -66,31 +71,51 @@ def run(args, agent_cls=None):
     # 准备数据
     metadata = read_json(args.metadata_path)
     prompt = load_prompts_from_file(args.prompt_file)['VQA_user']
-    trace_path = os.path.join(os.path.dirname(args.save_json), 'trace.jsonl') if os.path.dirname(args.save_json) else 'trace.jsonl'
     if os.path.exists(args.save_json + 'l'):
         finished_qid = [item['qid'] for item in read_jsonl(args.save_json + 'l')]
     else:
         finished_qid = []
     for item in tqdm(metadata):
-        if item['qid'] in finished_qid:
+        sample = normalize_sample(item, args.image_root)
+        if sample['qid'] in finished_qid:
             continue
-        question = item['question']
-        options = [f'{chr(65 + i)}) {opt}' for i, opt in enumerate(item['options'])]
+        question = sample['question']
+        options = [f'{chr(65 + i)}) {opt}' for i, opt in enumerate(sample['options'])]
         text = prompt.format(question=question, options='\n'.join(options)).strip()
-        image = os.path.join(args.image_root, str(item['img_name']))
-        info = f'Question: {question} ' + '; '.join(options)
+        image_paths = sample['image_paths']
+        image = image_paths[0]
+        extra_lines = [sample['extra_info']]
+        if 'xray' not in sample['tool_modalities']:
+            extra_lines.append('X-ray-specific tools are unavailable for this sample in the current pipeline.')
+        if len(image_paths) > 1:
+            extra_lines.append(
+                f'Image Count: {len(image_paths)}; this pipeline currently uses only the first image: "{image}".'
+            )
+        info = '\n'.join(line for line in extra_lines if line).strip()
+        if info:
+            info += '\n'
+        info += f'Question: {question}\nOptions: ' + '; '.join(options)
 
         # 执行智能体并存储最终答案
-        result = agent.invoke(item['qid'], image, text, info)
+        result = agent.invoke(sample['qid'], image, text, info, tool_modalities=sample['tool_modalities'])
+        output_item = dict(item)
+        output_item.update({
+            'qid': sample['qid'],
+            'question': sample['question'],
+            'options': sample['options'],
+            'image_paths': sample['image_paths'],
+            'modality_type': sample['modality_type'],
+            'tool_modalities': sample['tool_modalities'],
+        })
+        if sample.get('answer') is not None and 'answer' not in output_item:
+            output_item['answer'] = sample['answer']
+        if sample.get('answer_index') is not None and 'answer_index' not in output_item:
+            output_item['answer_index'] = sample['answer_index']
         if isinstance(result, dict) and 'output' in result:
-            item['output'] = result['output']
-            trace_record = result.get('trace')
+            output_item['output'] = result['output']
         else:
-            item['output'] = result
-            trace_record = None
-        write_jsonl_line(item, args.save_json + 'l')
-        if trace_record is not None:
-            write_jsonl_line(trace_record, trace_path)
+            output_item['output'] = result
+        write_jsonl_line(output_item, args.save_json + 'l')
 
     # 转换为 json
     write_json(read_jsonl(args.save_json + 'l'), args.save_json)

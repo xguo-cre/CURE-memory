@@ -66,6 +66,8 @@ class ChestXRaySegmentationTool(BaseTool):
         'Left/Right Lung, Left/Right Hilus Pulmonis (lung roots), Heart, Aorta, '  # noqa
         'Facies Diaphragmatica (diaphragm), Mediastinum (central cavity), Weasand (esophagus), and Spine. '  # noqa
         'Returns segmentation visualization and comprehensive metrics. '
+        'This tool has deterministic output for the same image and arguments, '
+        'so there is no need to call it repeatedly if cached results are already available. '
     )
     args_schema: type[BaseModel] = CallArgs
 

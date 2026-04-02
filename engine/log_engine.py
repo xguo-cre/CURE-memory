@@ -46,14 +46,19 @@ class LogEngine:
     def format_dump(self, node_name: str, output: dict):
         if node_name == 'tool_call_node':  # 特殊处理 tool_call_node 数据
             for item in output['agent_messages']:
+                additional_kwargs = item.additional_kwargs if isinstance(item.additional_kwargs, dict) else {}
                 info = {
-                    'args': item.additional_kwargs,
+                    'args': additional_kwargs.get('args', additional_kwargs),
+                    'cache_hit': additional_kwargs.get('cache_hit', False),
                     'content': item.content,
                     'status': item.status,
                     'tool_call_id': item.tool_call_id
                 }
                 text = json.dumps(info, indent=2, ensure_ascii=False, default=str)
                 self.logger.info(f'{item.name}: {text}')
+            if 'pending_tool_records' in output:
+                text = json.dumps(output['pending_tool_records'], indent=2, ensure_ascii=False, default=str)
+                self.logger.info(f'pending_tool_records: {text}')
         else:
             # 过滤 skip_keys
             filtered_output = {k: v for k, v in output.items() if k not in self.skip_keys}

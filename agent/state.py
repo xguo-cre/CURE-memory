@@ -10,6 +10,8 @@ class MessagesState(TypedDict, total=False):
     agent_times: int
     vqa_info: str
     image_path: str
+    # 后续适配不同模态
+    tool_modalities: list[str]
     # LRM 相关信息
     lrm_messages: Messages
     io_ids: tuple[list[int], list[int]]
@@ -21,6 +23,10 @@ class MessagesState(TypedDict, total=False):
     claims: list[dict]
     # Uncertainty Quantify 相关信息
     unreliable_claims: list[dict]
+    # Memory 相关信息
+    tool_cache: dict[str, dict]
+    memory_text: str
+    pending_tool_records: list[dict]
     # Advise Organize 相关信息
     advises: list
     # LRM Rethink 相关信息

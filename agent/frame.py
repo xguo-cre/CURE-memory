@@ -1,5 +1,6 @@
 import os
 import json
+import copy
 import transformers
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from vllm import LLM
@@ -19,57 +20,89 @@ from nodes.ccp_uq import CCPAnalyzer
 from nodes.nli_uq import NLITasklUQ
 from nodes.agent_judge import build_agent_input
 from nodes.lrm_rethink import build_rethink_input
+from nodes.memory_node import run_memory_node
+from agent.memory_utils import (
+    build_tool_cache_key,
+    format_tool_output_content,
+    is_cacheable_tool,
+)
 from tools import *
 from utils import parse_llm_json_output, load_prompts_from_file
 transformers.logging.set_verbosity_error()
 
 
+TOOL_MODALITY_REQUIREMENTS = {
+    'chest_xray_classification': 'xray',
+    'chest_xray_segmentation': 'xray',
+    'chest_xray_report_generation': 'xray',
+}
+
 class Agent:
     def __init__(self, args, temperature: int = 0):
         self.args = args
-        # 智能体实例
-        agent_model = ChatOpenAI(
-            model=args.agent_model_name,
-            temperature=temperature,
-            api_key=SecretStr(os.environ['API_KEY']),
-            base_url=os.environ['BASE_URL'])
-        tools = [
-            ChestXRayClassificationTool(cache_dir=args.tool_model_dir, device=args.agent_device),
-            ChestXRaySegmentationTool(cache_dir=args.tool_model_dir, device=args.agent_device),
-            ChestXRayReportGenerationTool(cache_dir=args.hf_model_dir, device=args.agent_device),
-            LlavaMedTool(cache_dir=args.hf_model_dir, device=args.agent_device),
-            WebSearchTool(tavily_api_key=os.environ['TAVILY_API_KEY']),
-        ]
-        self.agent_model = agent_model.bind_tools(tools)
-        self.agent_tools = {tool.name: tool for tool in tools}
-        self.agent = self._build_workflow()
+
+        if self.lrm_only_enabled:
+            self.agent_model = None
+            self.agent_tools = {}
+        else:
+            # 智能体实例
+            agent_model = ChatOpenAI(
+                model=args.agent_model_name,
+                temperature=temperature,
+                api_key=SecretStr(os.environ['API_KEY']),
+                base_url=os.environ['BASE_URL'])
+            tools = [
+                ChestXRayClassificationTool(cache_dir=args.tool_model_dir, device=args.agent_device),
+                ChestXRaySegmentationTool(cache_dir=args.tool_model_dir, device=args.agent_device),
+                ChestXRayReportGenerationTool(cache_dir=args.hf_model_dir, device=args.agent_device),
+                LlavaMedTool(cache_dir=args.hf_model_dir, device=args.agent_device),
+                WebSearchTool(tavily_api_key=os.environ['TAVILY_API_KEY']),
+            ]
+            self.agent_model = agent_model.bind_tools(tools)
+            self.agent_tools = {tool.name: tool for tool in tools}
 
         # 引擎初始化
         lrm_model = LLM(model=args.lrm_model_name, dtype='bfloat16', max_model_len=args.max_model_len,
                         tensor_parallel_size=1, gpu_memory_utilization=args.gpu_memory_utilization)
         self.lrm_engine = InferenceEngine(args, model=lrm_model)
-        self.beam_engine = BeamEngine(model=lrm_model)
 
-        # 其他模块实例
-        self.claim_extractor = ClaimExtractor(args)
-        self.token_level_uq = EntropyUQ()
-        nli_model_name = os.path.join(args.hf_model_dir, 'microsoft/deberta-large-mnli')  # noqa
-        nli_tokenizer = AutoTokenizer.from_pretrained(nli_model_name)  # noqa
-        nli_model = AutoModelForSequenceClassification.from_pretrained(nli_model_name)
-        nli_model.to(args.agent_device).eval()
-        self.claim_level_uq = CCPAnalyzer(nli_tokenizer, nli_model, self.beam_engine)
-        self.context_level_uq = NLITasklUQ(nli_tokenizer, nli_model)
+        if self.lrm_only_enabled:
+            self.beam_engine = None
+            self.claim_extractor = None
+            self.token_level_uq = None
+            self.claim_level_uq = None
+            self.context_level_uq = None
+        else:
+            self.beam_engine = BeamEngine(model=lrm_model)
+
+            # 其他模块实例
+            self.claim_extractor = ClaimExtractor(args)
+            self.token_level_uq = EntropyUQ()
+            nli_model_name = os.path.join(args.hf_model_dir, 'microsoft/deberta-large-mnli')  # noqa
+            nli_tokenizer = AutoTokenizer.from_pretrained(nli_model_name)  # noqa
+            nli_model = AutoModelForSequenceClassification.from_pretrained(nli_model_name)
+            nli_model.to(args.agent_device).eval()
+            self.claim_level_uq = CCPAnalyzer(nli_tokenizer, nli_model, self.beam_engine)
+            self.context_level_uq = NLITasklUQ(nli_tokenizer, nli_model)
+
+        self.agent = self._build_workflow()
 
     def _build_workflow(self):
         agent_builder = StateGraph(MessagesState)  # type: ignore
 
         # Add nodes
         agent_builder.add_node('lrm_inference_node', self.lrm_inference_node)  # type: ignore
+        if self.lrm_only_enabled:
+            agent_builder.add_edge(start_key=START, end_key='lrm_inference_node')
+            agent_builder.add_edge(start_key='lrm_inference_node', end_key=END)
+            return agent_builder.compile()
         agent_builder.add_node('sentence_parse_node', self.sentence_parse_node)  # type: ignore
         agent_builder.add_node('claim_extract_node', self.claim_extract_node)  # type: ignore
         agent_builder.add_node('uncertainty_quantify_node', self.uncertainty_quantify_node)  # type: ignore
         agent_builder.add_node('agent_judge_node', self.agent_judge_node)  # type: ignore
         agent_builder.add_node('tool_call_node', self.tool_call_node)  # type: ignore
+        if self.memory_enabled:
+            agent_builder.add_node('memory_node', self.memory_node)  # type: ignore
         agent_builder.add_node('advise_organize_node', self.advise_organize_node)  # type: ignore
         agent_builder.add_node('lrm_rethink_node', self.lrm_rethink_node)  # type: ignore
 
@@ -81,7 +114,11 @@ class Agent:
         agent_builder.add_edge(start_key='uncertainty_quantify_node', end_key='agent_judge_node')
         agent_builder.add_conditional_edges(source='agent_judge_node', path=self.should_call_tool,
                                             path_map=['tool_call_node', 'advise_organize_node'])
-        agent_builder.add_edge(start_key='tool_call_node', end_key='agent_judge_node')
+        if self.memory_enabled:
+            agent_builder.add_edge(start_key='tool_call_node', end_key='memory_node')
+            agent_builder.add_edge(start_key='memory_node', end_key='agent_judge_node')
+        else:
+            agent_builder.add_edge(start_key='tool_call_node', end_key='agent_judge_node')
         agent_builder.add_conditional_edges(source='advise_organize_node', path=self.should_rethink,
                                             path_map=['lrm_rethink_node', END])
         agent_builder.add_conditional_edges(source='lrm_rethink_node', path=self.maximum_rethink,
@@ -89,6 +126,14 @@ class Agent:
 
         # Compile the agent
         return agent_builder.compile()
+
+    @property
+    def memory_enabled(self) -> bool:
+        return bool(getattr(self.args, 'memory', False))
+
+    @property
+    def lrm_only_enabled(self) -> bool:
+        return bool(getattr(self.args, 'lrm_only', False))
 
     def lrm_inference_node(self, state: MessagesState):
         lrm_messages = state['lrm_messages']
@@ -139,15 +184,94 @@ class Agent:
             response = self.agent_model.invoke(messages)
         return {'agent_messages': [response], 'agent_times': state.get('agent_times', 0) + 1}
 
+    @staticmethod
+    def _cache_entry(raw_output, status: str) -> dict:
+        return {
+            'raw_output': raw_output,
+            'status': status,
+        }
+
     def tool_call_node(self, state: MessagesState):
         result = []
+        pending_tool_records = []
+        tool_cache = copy.deepcopy(state.get('tool_cache', {}))
+        tool_modalities = set(state.get('tool_modalities', ['general']))
         for tool_call in state['agent_messages'][-1].tool_calls:
-            tool = self.agent_tools[tool_call['name']]
-            output = tool.invoke(tool_call['args'])
-            result.append(ToolMessage(tool_call_id=tool_call['id'], content=str(output[0]),
-                                      name=tool_call['name'], status=output[1]['status'],
-                                      additional_kwargs=tool_call['args']))
-        return {'agent_messages': result}
+            tool_name = tool_call['name']
+            tool_args = copy.deepcopy(tool_call['args'])
+            cache_hit = False
+
+            required_modality = TOOL_MODALITY_REQUIREMENTS.get(tool_name)
+            if required_modality is not None and required_modality not in tool_modalities:
+                raw_output = {
+                    'error': (
+                        f'This sample does not support the required "{required_modality}" tool modality in the current '
+                        'pipeline. Please rely on general visual reasoning or tools that are not modality-specific instead.'
+                    ),
+                    'degraded': True,
+                }
+                status = 'error'
+                result.append(ToolMessage(
+                    tool_call_id=tool_call['id'],
+                    content=format_tool_output_content(raw_output),
+                    name=tool_name,
+                    status=status,
+                    additional_kwargs={'args': tool_args, 'cache_hit': False},
+                ))
+                continue
+
+            tool = self.agent_tools[tool_name]
+
+            if self.memory_enabled and is_cacheable_tool(tool_name):
+                cache_key = build_tool_cache_key(tool_name, tool_args)
+                cache_entry = tool_cache.get(cache_key)
+                if cache_entry is not None:
+                    raw_output = cache_entry['raw_output']
+                    status = cache_entry['status']
+                    cache_hit = True
+                else:
+                    output = tool.invoke(tool_args)
+                    raw_output, status = output[0], output[1]['status']
+                    if status == 'success':
+                        tool_cache[cache_key] = self._cache_entry(raw_output, status)
+                        pending_tool_records.append({
+                            'tool_name': tool_name,
+                            'cache_key': cache_key,
+                            'args': tool_args,
+                            'status': status,
+                            'cache_hit': False,
+                            'raw_output': raw_output,
+                        })
+            else:
+                output = tool.invoke(tool_args)
+                raw_output, status = output[0], output[1]['status']
+                if self.memory_enabled and status == 'success':
+                    pending_tool_records.append({
+                        'tool_name': tool_name,
+                        'cache_key': None,
+                        'args': tool_args,
+                        'status': status,
+                        'cache_hit': False,
+                        'raw_output': raw_output,
+                    })
+
+            result.append(ToolMessage(
+                tool_call_id=tool_call['id'],
+                content=format_tool_output_content(raw_output),
+                name=tool_name,
+                status=status,
+                additional_kwargs={'args': tool_args, 'cache_hit': cache_hit},
+            ))
+        output_state = {'agent_messages': result}
+        if self.memory_enabled:
+            output_state.update({
+                'tool_cache': tool_cache,
+                'pending_tool_records': pending_tool_records,
+            })
+        return output_state
+
+    def memory_node(self, state: MessagesState):
+        return run_memory_node(state)
 
     @staticmethod
     def advise_organize_node(state: MessagesState):
@@ -232,20 +356,28 @@ class Agent:
         elif node_name == 'tool_call_node':
             tool_messages = []
             for message in output.get('agent_messages', []):
+                additional_kwargs = message.additional_kwargs if isinstance(message.additional_kwargs, dict) else {}
                 tool_messages.append({
                     'name': message.name,
                     'tool_call_id': message.tool_call_id,
                     'status': message.status,
-                    'args': message.additional_kwargs,
+                    'cache_hit': additional_kwargs.get('cache_hit', False),
+                    'args': additional_kwargs.get('args', additional_kwargs),
                     'content': self._safe_json_loads(message.content),
                 })
             summary['tool_messages'] = tool_messages
+            summary['pending_tool_records'] = output.get('pending_tool_records', [])
+        elif node_name == 'memory_node':
+            summary['memory_available'] = bool(output.get('memory_text', ''))
+            summary['memory_text'] = output.get('memory_text', '')
+            summary['consumed_records'] = len(output.get('pending_tool_records', [])) == 0
         elif node_name == 'advise_organize_node':
             summary['advise_count'] = len(output.get('advises', []))
             summary['advises'] = output.get('advises', [])
         return summary
 
-    def invoke(self, case_id: str, image: str, text: str, qa_info: str, resize: tuple[float, float] = (512, 512)) -> dict:
+    def invoke(self, case_id: str, image: str, text: str, qa_info: str,
+               resize: tuple[float, float] = (512, 512), tool_modalities: list[str] | None = None) -> dict:
         # 缩放图像并重命名到缓存目录，防止图像名泄露信息给智能体
         os.makedirs(self.args.agent_temp_dir, exist_ok=True)
         target_path = os.path.join(self.args.agent_temp_dir, 'image.png')
@@ -260,7 +392,18 @@ class Agent:
         lrm_messages.add(role='system', text=load_prompts_from_file(self.args.prompt_file)['VQA_system'])
         lrm_messages.add(role='user', text=text, image=target_path)
         vqa_info = f'Image: "{target_path}"\n' + qa_info
-        initial_state = MessagesState(lrm_messages=lrm_messages, vqa_info=vqa_info, image_path=target_path)
+        initial_state = MessagesState(
+            lrm_messages=lrm_messages,
+            vqa_info=vqa_info,
+            image_path=target_path,
+            tool_modalities=tool_modalities or ['general'],
+        )
+        if self.memory_enabled:
+            initial_state.update({
+                'tool_cache': {},
+                'memory_text': '',
+                'pending_tool_records': [],
+            })
 
         log_engine = LogEngine(case_id=case_id)
         # 使用 .stream() 循环获取每个节点的输出

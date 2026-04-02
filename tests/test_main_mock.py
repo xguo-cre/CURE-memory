@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,12 +13,13 @@ class FakeAgent:
         self.args = args
         self.calls = []
 
-    def invoke(self, case_id, image, text, info):
+    def invoke(self, case_id, image, text, info, **kwargs):
         self.calls.append({
             'case_id': case_id,
             'image': image,
             'text': text,
             'info': info,
+            'kwargs': kwargs,
         })
         return {
             'output': '<think>mock reasoning</think><answer>A</answer>',
@@ -37,6 +39,13 @@ class FakeAgent:
 
 
 class MainWorkflowMockTest(unittest.TestCase):
+    def test_parse_args_supports_lrm_only_flag(self):
+        with patch('sys.argv', ['main.py', '--lrm-only']):
+            args = main.parse_args()
+
+        self.assertTrue(args.lrm_only)
+        self.assertFalse(args.memory)
+
     def test_run_writes_outputs_without_real_agent_or_api(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -68,27 +77,21 @@ class MainWorkflowMockTest(unittest.TestCase):
                 prompt_file=str(prompt_path),
                 save_json=str(save_json),
                 image_root=str(root / 'images'),
+                memory=False,
             )
 
             main.run(args, agent_cls=FakeAgent)
 
             output_jsonl = save_json.with_suffix(save_json.suffix + 'l')
-            trace_jsonl = root / 'trace.jsonl'
             self.assertTrue(output_jsonl.exists())
             self.assertTrue(save_json.exists())
-            self.assertTrue(trace_jsonl.exists())
 
             output_items = json.loads(save_json.read_text(encoding='utf-8'))
             self.assertEqual(len(output_items), 2)
             self.assertEqual(output_items[0]['output'], '<think>mock reasoning</think><answer>A</answer>')
             self.assertEqual(output_items[1]['output'], '<think>mock reasoning</think><answer>A</answer>')
-
-            trace_items = [json.loads(line) for line in trace_jsonl.read_text(encoding='utf-8').splitlines()]
-            self.assertEqual(len(trace_items), 2)
-            self.assertTrue(trace_items[0]['tool_called'])
-            self.assertEqual(trace_items[0]['tool_call_count'], 1)
-            self.assertEqual(trace_items[0]['rethink_count'], 1)
-            self.assertEqual(trace_items[0]['steps'][1]['node'], 'tool_call_node')
+            self.assertEqual(output_items[0]['modality_type'], 'chest_xray')
+            self.assertIn('xray', output_items[0]['tool_modalities'])
 
 
 if __name__ == '__main__':

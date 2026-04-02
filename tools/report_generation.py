@@ -40,7 +40,9 @@ class ChestXRayReportGenerationTool(BaseTool):
     description: str = (
         'A tool that analyzes chest X-ray images and generates comprehensive radiology reports containing '
         'both detailed findings and impression summaries. Input should be the path to a chest X-ray image file. '
-        'Output is a structured report with both detailed observations and key clinical conclusions.'
+        'Output is a structured report with both detailed observations and key clinical conclusions. '
+        'This tool has deterministic output for the same image and arguments, '
+        'so there is no need to call it repeatedly if cached results are already available.'
     )
     args_schema: type[BaseModel] = CallArgs
 
