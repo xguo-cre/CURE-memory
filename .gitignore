@@ -6,6 +6,7 @@ docs/tavily_api_key.txt
 
 # Runtime logs and traces
 log/
+temp/
 
 # Generated outputs that may contain case text, traces, or model responses
 output*.json

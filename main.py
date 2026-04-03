@@ -13,8 +13,8 @@ def parse_args():
     parser.set_defaults(lrm_only=False)
 
     # 数据集和文档参数
-    parser.add_argument('--image_root', type=str, default='/data/processed/OmniMedVQA-CXR-300/images') #/data/processed/MIMIC-CXR-VQA-eval    /data/processed/OmniMedVQA-CXR-300  /data/processed/MedXpertQA-CXR 
-    parser.add_argument('--metadata_path', type=str, default='/data/processed/OmniMedVQA-CXR-300/metadata.json')
+    parser.add_argument('--image_root', type=str, default='/data/processed/MedXpertQA-CXR/images') #/data/processed/MIMIC-CXR-VQA-eval    /data/processed/OmniMedVQA-CXR-300  /data/processed/MedXpertQA-CXR 
+    parser.add_argument('--metadata_path', type=str, default='/data/processed/MedXpertQA-CXR/metadata.json')
     parser.add_argument('--prompt_file', type=str, default='docs/prompts.txt')
     parser.add_argument('--save_json', type=str, default='output.json')
 

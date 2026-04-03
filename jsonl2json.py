@@ -1,7 +1,7 @@
 import json
 
-input_file = 'output_memory_MedXpert.jsonl'
-output_file = 'output_memory_MedXpert.json'
+input_file = 'output_ChestXReasonerOmni.jsonl'
+output_file = 'output_ChestXReasonerOmni.json'
 
 data = []
 
