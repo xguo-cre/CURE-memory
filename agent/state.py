@@ -25,8 +25,14 @@ class MessagesState(TypedDict, total=False):
     unreliable_claims: list[dict]
     # Memory 相关信息
     tool_cache: dict[str, dict]
-    memory_text: str
+    memory_raw: list[dict]
+    memory_list: list[dict]
+    judge_memory_text: str
     pending_tool_records: list[dict]
+    pending_advise_records: list[dict]
+    pending_judge_records: list[dict]
+    # memory_node 自己决定下一跳
+    memory_next: str
     # Advise Organize 相关信息
     advises: list
     # LRM Rethink 相关信息

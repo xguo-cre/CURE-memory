@@ -95,6 +95,56 @@ class EvaluateDatasetAdapterTest(unittest.TestCase):
         self.assertEqual(result[0]['Accuracy'], 1.0)
         self.assertEqual(result[1]['evaluate'], 'right')
 
+    def test_slake_style_labeled_option_text_evaluates(self):
+        result = self._run_evaluate(
+            metadata=[{
+                'question_id': '11982',
+                'question': 'Are there abnormalities in this image?',
+                'option_A': 'yes',
+                'option_B': 'no',
+                'gt_answer': 'yes',
+                'image_path': 'img.png',
+                'dataset': 'SLAKE',
+                'modality_type': 'chest_xray',
+                'question_type': 'closed',
+            }],
+            outputs=[{
+                'qid': '11982',
+                'options': ['yes', 'no'],
+                'answer_index': 0,
+                'output': '<answer>B) no</answer>',
+            }],
+            use_metadata=False,
+        )
+
+        self.assertEqual(result[0]['Accuracy'], 0.0)
+        self.assertEqual(result[1]['evaluate'], 'wrong')
+
+    def test_slake_style_natural_language_option_text_evaluates(self):
+        result = self._run_evaluate(
+            metadata=[{
+                'question_id': '11971',
+                'question': 'Which organ is abnormal?',
+                'option_A': 'heart',
+                'option_B': 'lung',
+                'gt_answer': 'lung',
+                'image_path': 'img.png',
+                'dataset': 'SLAKE',
+                'modality_type': 'chest_xray',
+                'question_type': 'closed',
+            }],
+            outputs=[{
+                'qid': '11971',
+                'options': ['heart', 'lung'],
+                'answer_index': 1,
+                'output': '<answer>The abnormal organ in the X-ray image is the lung.</answer>',
+            }],
+            use_metadata=False,
+        )
+
+        self.assertEqual(result[0]['Accuracy'], 1.0)
+        self.assertEqual(result[1]['evaluate'], 'right')
+
 
 if __name__ == '__main__':
     unittest.main()

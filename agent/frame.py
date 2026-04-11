@@ -25,6 +25,7 @@ from agent.memory_utils import (
     build_tool_cache_key,
     format_tool_output_content,
     is_cacheable_tool,
+    render_judge_memory_text,
 )
 from tools import *
 from utils import parse_llm_json_output, load_prompts_from_file
@@ -116,11 +117,20 @@ class Agent:
                                             path_map=['tool_call_node', 'advise_organize_node'])
         if self.memory_enabled:
             agent_builder.add_edge(start_key='tool_call_node', end_key='memory_node')
-            agent_builder.add_edge(start_key='memory_node', end_key='agent_judge_node')
+            agent_builder.add_edge(start_key='advise_organize_node', end_key='memory_node')
+            agent_builder.add_conditional_edges(
+                source='memory_node',
+                path=self.after_memory,
+                path_map={
+                    'agent_judge_node': 'agent_judge_node',
+                    'lrm_rethink_node': 'lrm_rethink_node',
+                    '__end__': END,
+                },
+            )
         else:
             agent_builder.add_edge(start_key='tool_call_node', end_key='agent_judge_node')
-        agent_builder.add_conditional_edges(source='advise_organize_node', path=self.should_rethink,
-                                            path_map=['lrm_rethink_node', END])
+            agent_builder.add_conditional_edges(source='advise_organize_node', path=self.should_rethink,
+                                                path_map=['lrm_rethink_node', END])
         agent_builder.add_conditional_edges(source='lrm_rethink_node', path=self.maximum_rethink,
                                             path_map=['sentence_parse_node', END])
 
@@ -235,24 +245,16 @@ class Agent:
                     if status == 'success':
                         tool_cache[cache_key] = self._cache_entry(raw_output, status)
                         pending_tool_records.append({
-                            'tool_name': tool_name,
-                            'cache_key': cache_key,
-                            'args': tool_args,
-                            'status': status,
-                            'cache_hit': False,
-                            'raw_output': raw_output,
+                            'source': tool_name,
+                            'raw': raw_output,
                         })
             else:
                 output = tool.invoke(tool_args)
                 raw_output, status = output[0], output[1]['status']
                 if self.memory_enabled and status == 'success':
                     pending_tool_records.append({
-                        'tool_name': tool_name,
-                        'cache_key': None,
-                        'args': tool_args,
-                        'status': status,
-                        'cache_hit': False,
-                        'raw_output': raw_output,
+                        'source': tool_name,
+                        'raw': raw_output,
                     })
 
             result.append(ToolMessage(
@@ -283,7 +285,11 @@ class Agent:
         # 解析智能体输出的 JSON 内容
         incorrect_dict = parse_llm_json_output(agent_messages[-1].content)
         if not incorrect_dict or not isinstance(incorrect_dict, dict):
-            return {'advises': []}  # 如果智能体返回结果经过提取不是有内容的 dict，则 advises 直接为空列表
+            return {
+                'advises': [],
+                'pending_advise_records': [],
+                'pending_judge_records': [],
+            }
 
         # 组织 advises，其中的字典键为 sentence（句子文本）和 mistake（错误原因）
         advises: list[dict[str, str]] = []
@@ -293,15 +299,31 @@ class Agent:
             incorrect_claim = unreliable_claims[int(k)]
             sentence_text = sentences_dict[incorrect_claim['sentence']]
             advises.append({'sentence': sentence_text, 'mistake': v})
-        return {'advises': advises}
+        output = {
+            'advises': advises,
+            'pending_advise_records': [],
+            'pending_judge_records': [],
+        }
+        if advises:
+            output['pending_advise_records'] = [{'source': 'advise_organize', 'raw': advises}]
+        elif state.get('agent_times', 0) > 1:
+            output['pending_judge_records'] = [{'source': 'agent_judge', 'raw': incorrect_dict}]
+        return output
 
     def lrm_rethink_node(self, state: MessagesState):
         lrm_messages = build_rethink_input(state, self.args.prompt_file)
         io_text, io_ids, token_dicts = self.lrm_engine.run(lrm_messages)
         lrm_messages.add(role='assistant', text=io_text[1])
         del state['agent_messages'], state['agent_times']
-        return {'lrm_messages': lrm_messages, 'io_ids': io_ids, 'token_dicts': token_dicts,
-                'rethink_times': state.get('rethink_times', 0) + 1}
+        output = {
+            'lrm_messages': lrm_messages,
+            'io_ids': io_ids,
+            'token_dicts': token_dicts,
+            'rethink_times': state.get('rethink_times', 0) + 1,
+        }
+        if self.memory_enabled:
+            output['judge_memory_text'] = render_judge_memory_text(state.get('memory_list', []))
+        return output
 
     @staticmethod
     def should_call_tool(state: MessagesState):
@@ -314,6 +336,10 @@ class Agent:
         if state['advises']:
             return 'lrm_rethink_node'
         return END
+
+    @staticmethod
+    def after_memory(state: MessagesState):
+        return state.get('memory_next', '__end__')
 
     def maximum_rethink(self, state: MessagesState):
         if state['rethink_times'] < self.args.maximum_rethink_times:
@@ -368,12 +394,14 @@ class Agent:
             summary['tool_messages'] = tool_messages
             summary['pending_tool_records'] = output.get('pending_tool_records', [])
         elif node_name == 'memory_node':
-            summary['memory_available'] = bool(output.get('memory_text', ''))
-            summary['memory_text'] = output.get('memory_text', '')
-            summary['consumed_records'] = len(output.get('pending_tool_records', [])) == 0
+            summary['memory_raw_count'] = len(output.get('memory_raw', []))
+            summary['memory_list_count'] = len(output.get('memory_list', []))
+            summary['memory_next'] = output.get('memory_next', '')
         elif node_name == 'advise_organize_node':
             summary['advise_count'] = len(output.get('advises', []))
             summary['advises'] = output.get('advises', [])
+            summary['pending_advise_records'] = output.get('pending_advise_records', [])
+            summary['pending_judge_records'] = output.get('pending_judge_records', [])
         return summary
 
     def invoke(self, case_id: str, image: str, text: str, qa_info: str,
@@ -401,11 +429,15 @@ class Agent:
         if self.memory_enabled:
             initial_state.update({
                 'tool_cache': {},
-                'memory_text': '',
+                'memory_raw': [],
+                'memory_list': [],
+                'judge_memory_text': '',
                 'pending_tool_records': [],
+                'pending_advise_records': [],
+                'pending_judge_records': [],
             })
 
-        log_engine = LogEngine(case_id=case_id)
+        log_engine = LogEngine(case_id=case_id, base_dir=getattr(self.args, 'log_dir', 'log'))
         # 使用 .stream() 循环获取每个节点的输出
         final_output = ''
         trace_steps = []

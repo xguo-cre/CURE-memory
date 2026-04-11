@@ -2,9 +2,9 @@ from utils import read_json, write_json
 
 
 def main():
-    metadata_file = '/data/processed/MIMIC-CXR-VQA-eval/metadata.json'
-    output_file = 'output_memory_MIMIC.json'
-    save_file = 'metric_memory_MIMIC.json'
+    metadata_file = '/data/processed/SLAKE-CXR-test/metadata.json'
+    output_file = 'output_memory_SLAKE.json'
+    save_file = 'metric_memory_SLAKE.json'
 
     gt = {}
     for item in read_json(metadata_file):

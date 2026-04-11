@@ -13,13 +13,14 @@ def parse_args():
     parser.set_defaults(lrm_only=False)
 
     # 数据集和文档参数
-    parser.add_argument('--image_root', type=str, default='/data/processed/MedXpertQA-CXR/images') #/data/processed/MIMIC-CXR-VQA-eval    /data/processed/OmniMedVQA-CXR-300  /data/processed/MedXpertQA-CXR 
+    parser.add_argument('--image_root', type=str, default='/data/processed/MedXpertQA-CXR/images') #/data/processed/MIMIC-CXR-VQA-eval    /data/processed/OmniMedVQA-CXR-300  /data/processed/MedXpertQA-CXR /data/processed/SLAKE-CXR-test
     parser.add_argument('--metadata_path', type=str, default='/data/processed/MedXpertQA-CXR/metadata.json')
     parser.add_argument('--prompt_file', type=str, default='docs/prompts.txt')
     parser.add_argument('--save_json', type=str, default='output.json')
+    parser.add_argument('--log_dir', type=str, default='log')
 
     # 模型名参数
-    parser.add_argument('--lrm_model_name', type=str, default='/data/LLM_Weights/byrLLCC/ChestX-Reasoner')  # noqa
+    parser.add_argument('--lrm_model_name', type=str, default='/data/LLM_Weights/byrLLCC/ChestX-Reasoner')  # noqa  /data/LLM_Weights/byrLLCC/ChestX-Reasoner /data/LLM_Weights/yuxianglai117/Med-R1  /data/LLM_Weights/JZPeterPan/MedVLM-R1
     parser.add_argument('--agent_model_name', type=str, default='qwen3-vl-plus')
     parser.add_argument('--api_model_name', type=str, default='qwen3-30b-a3b-instruct-2507')
     parser.add_argument('--tool_model_dir', type=str, default='/data/usrs/xguo/.torchxrayvision/models_data')  # noqa
@@ -42,7 +43,7 @@ def parse_args():
 
 def configure_runtime_env():
     """Populate runtime env vars lazily so tests can import this module safely."""
-    os.environ.setdefault('CUDA_VISIBLE_DEVICES', '0,2')
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', '2,3')
     os.environ.setdefault('BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
     os.environ.setdefault('HF_HUB_OFFLINE', '1')
 

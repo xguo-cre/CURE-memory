@@ -45,6 +45,13 @@ class MainWorkflowMockTest(unittest.TestCase):
 
         self.assertTrue(args.lrm_only)
         self.assertFalse(args.memory)
+        self.assertEqual(args.log_dir, 'log')
+
+    def test_parse_args_supports_custom_log_dir(self):
+        with patch('sys.argv', ['main.py', '--log_dir', 'custom_logs']):
+            args = main.parse_args()
+
+        self.assertEqual(args.log_dir, 'custom_logs')
 
     def test_run_writes_outputs_without_real_agent_or_api(self):
         with tempfile.TemporaryDirectory() as tmpdir:

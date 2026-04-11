@@ -4,10 +4,12 @@ from types import SimpleNamespace
 try:
     from langchain.messages import AIMessage
     from agent.frame import Agent
+    from agent.memory_utils import render_judge_memory_text
     _IMPORT_ERROR = None
 except Exception as exc:  # pragma: no cover - environment dependent
     AIMessage = None  # type: ignore[assignment]
     Agent = None  # type: ignore[assignment]
+    render_judge_memory_text = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
 
@@ -29,7 +31,7 @@ class ToolMemoryFlowTest(unittest.TestCase):
         agent.agent_tools = tools
         return agent
 
-    def test_web_search_updates_memory_across_multiple_calls_without_cache(self):
+    def test_web_search_updates_memory_raw_and_list_without_cache(self):
         agent = self._build_agent({
             'web_search': DummyTool([
                 ({'answer': 'First answer about PEEP.'}, {'status': 'success'}),
@@ -47,12 +49,21 @@ class ToolMemoryFlowTest(unittest.TestCase):
             'tool_modalities': ['general'],
         }
         first_tool_output = agent.tool_call_node(first_state)
-        self.assertEqual(len(first_tool_output['pending_tool_records']), 1)
-        self.assertIsNone(first_tool_output['pending_tool_records'][0]['cache_key'])
-        self.assertFalse(first_tool_output['agent_messages'][0].additional_kwargs['cache_hit'])
+        self.assertEqual(first_tool_output['pending_tool_records'], [{
+            'source': 'web_search',
+            'raw': {'answer': 'First answer about PEEP.'},
+        }])
 
-        first_memory_output = agent.memory_node({**first_state, **first_tool_output, 'memory_text': ''})
-        self.assertIn('Web search: First answer about PEEP.', first_memory_output['memory_text'])
+        first_memory_output = agent.memory_node({
+            **first_state,
+            **first_tool_output,
+            'memory_raw': [],
+            'memory_list': [],
+            'advises': [],
+        })
+        self.assertEqual(first_memory_output['memory_raw'][0]['source'], 'web_search')
+        self.assertEqual(first_memory_output['memory_list'][0]['text'], 'First answer about PEEP.')
+        self.assertEqual(first_memory_output['memory_next'], 'agent_judge_node')
 
         second_state = {
             'agent_messages': [AIMessage(content='', tool_calls=[{
@@ -62,13 +73,19 @@ class ToolMemoryFlowTest(unittest.TestCase):
             }])],
             'tool_cache': first_tool_output['tool_cache'],
             'tool_modalities': ['general'],
-            'memory_text': first_memory_output['memory_text'],
         }
         second_tool_output = agent.tool_call_node(second_state)
-        second_memory_output = agent.memory_node({**second_state, **second_tool_output})
+        second_memory_output = agent.memory_node({
+            **second_state,
+            **second_tool_output,
+            'memory_raw': first_memory_output['memory_raw'],
+            'memory_list': first_memory_output['memory_list'],
+            'advises': [],
+        })
 
-        self.assertIn('Web search: First answer about PEEP.', second_memory_output['memory_text'])
-        self.assertIn('Web search: Second answer about preload.', second_memory_output['memory_text'])
+        rendered = render_judge_memory_text(second_memory_output['memory_list'])
+        self.assertIn('[Tool: web_search] First answer about PEEP.', rendered)
+        self.assertIn('[Tool: web_search] Second answer about preload.', rendered)
         self.assertEqual(second_memory_output['pending_tool_records'], [])
 
 

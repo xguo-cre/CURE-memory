@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 
 from utils import normalize_sample, read_json, write_json
 
@@ -23,17 +24,58 @@ def normalize_text(text) -> str:
     return str(text).strip().lower()
 
 
+def extract_answer_text(output_text: str) -> str:
+    if not isinstance(output_text, str):
+        return ''
+    return output_text.split('<answer>')[-1].split('</answer>')[0].strip()
+
+
+def _extract_labeled_choice_index(answer_text: str, option_count: int | None = None) -> int | None:
+    stripped = answer_text.strip()
+    if len(stripped) == 1 and 'A' <= stripped.upper() <= 'Z':
+        index = ord(stripped.upper()) - ord('A')
+        if option_count is None or 0 <= index < option_count:
+            return index
+
+    match = re.match(r'^\(?([A-Za-z])\)?\s*[\)\].:\-]\s*(.+)?$', stripped)
+    if match is None:
+        return None
+    index = ord(match.group(1).upper()) - ord('A')
+    if option_count is not None and not (0 <= index < option_count):
+        return None
+    return index
+
+
+def _match_option_by_text(answer_text: str, options: list[str]) -> int | None:
+    normalized_answer = normalize_text(answer_text)
+    for idx, option in enumerate(options):
+        if normalize_text(option) == normalized_answer:
+            return idx
+
+    matched_indices = []
+    for idx, option in enumerate(options):
+        normalized_option = normalize_text(option)
+        if not normalized_option:
+            continue
+        pattern = r'(?<!\w)' + re.escape(normalized_option) + r'(?!\w)'
+        if re.search(pattern, normalized_answer):
+            matched_indices.append(idx)
+    if len(matched_indices) == 1:
+        return matched_indices[0]
+    return None
+
+
 def extract_choice_index(output_text: str, options: list[str] | None = None) -> int | None:
     if not isinstance(output_text, str):
         return None
-    res = output_text.split('<answer>')[-1].split('</answer>')[0].strip().upper()
-    if len(res) == 1 and 'A' <= res <= 'Z':
-        return ord(res) - ord('A')
+    answer_text = extract_answer_text(output_text)
+    labeled_index = _extract_labeled_choice_index(answer_text, len(options) if options else None)
+    if labeled_index is not None:
+        return labeled_index
     if options:
-        normalized_res = normalize_text(output_text.split('<answer>')[-1].split('</answer>')[0].strip())
-        for idx, option in enumerate(options):
-            if normalize_text(option) == normalized_res:
-                return idx
+        matched_index = _match_option_by_text(answer_text, options)
+        if matched_index is not None:
+            return matched_index
     return None
 
 

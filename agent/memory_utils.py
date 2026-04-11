@@ -18,8 +18,6 @@ SEGMENTATION_PRIORITY_ORGANS = [
     'Facies Diaphragmatica',
 ]
 
-MEMORY_HEADER = 'Cached tool evidence for this case:'
-
 
 def is_cacheable_tool(tool_name: str) -> bool:
     return tool_name in CACHEABLE_TOOLS
@@ -55,12 +53,6 @@ def format_tool_output_content(output) -> str:
     return str(output)
 
 
-def _format_probability_items(items: list[tuple[str, float]]) -> str:
-    # segmentation 对 器官的 confidence_score
-    # classfication 对 字符串的概率进行解析
-    return ', '.join(f'{name} ({score:.2f})' for name, score in items)
-
-
 def _coerce_float(value) -> float | None:
     if isinstance(value, (int, float)):
         return float(value)
@@ -72,8 +64,12 @@ def _coerce_float(value) -> float | None:
     return None
 
 
+def _format_probability_items(items: list[tuple[str, float]]) -> str:
+    return '; '.join(f'{name}={score:.2f}' for name, score in items)
+
+
 def summarize_classification_output(raw_output: dict) -> str:
-    # classification 规则：去掉 metadata，保留高置信阳性和少量强阴性，输出 1 句
+    # classification 规则：去掉 metadata，succes，cache，保留raw_output
     scores = []
     for pathology, value in raw_output.items():
         if pathology == 'metadata':
@@ -84,56 +80,54 @@ def summarize_classification_output(raw_output: dict) -> str:
     positives = sorted((item for item in scores if item[1] >= 0.7), key=lambda item: item[1], reverse=True)[:3]
     negatives = sorted((item for item in scores if item[1] <= 0.1), key=lambda item: item[1])[:2]
 
-    segments = []
+    parts = []
     if positives:
-        segments.append(f'high-confidence positive signals for {_format_probability_items(positives)}')
+        parts.append(_format_probability_items(positives))
     if negatives:
-        segments.append(f'strong negative signals for {_format_probability_items(negatives)}')
-    if not segments:
-        return 'Classification: no high-confidence positive pathology signals were identified.'
-    return 'Classification: ' + '; '.join(segments) + '.'
+        parts.append(_format_probability_items(negatives))
+    if not parts:
+        return 'No high-confidence positive pathology signals were identified.'
+    return '; '.join(parts)
 
 
-def summarize_segmentation_output(args: dict, raw_output: dict) -> str | None:
-    # segmentation 规则：去掉 metadata，只总结请求器官；若 organs=None，只保留 SEGMENTATION_PRIORITY_ORGANS；
-    # 每个器官仅使用 confidence_score、width、height、relative_position
-    requested_organs = args.get('organs')
-    if isinstance(requested_organs, str):
-        requested_organs = json.loads(requested_organs)
-    if requested_organs is None:
-        requested_organs = SEGMENTATION_PRIORITY_ORGANS
+def summarize_segmentation_output(raw_output: dict) -> str:
+    # 直接从 raw 里枚举所有非 metadata 的器官 key
+    organ_names = [
+        organ for organ in SEGMENTATION_PRIORITY_ORGANS if isinstance(raw_output.get(organ), dict)
+    ]
+    organ_names.extend(
+        organ for organ, metrics in raw_output.items()
+        if organ != 'metadata' and organ not in organ_names and isinstance(metrics, dict)
+    )
 
     organ_summaries = []
-    for organ in requested_organs:
+    for organ in organ_names:
         metrics = raw_output.get(organ)
         if not isinstance(metrics, dict):
             continue
         parts = [organ]
-        confidence = metrics.get('confidence_score')
-        if isinstance(confidence, (int, float)):
-            parts.append(f'confidence {float(confidence):.2f}')
+        confidence = _coerce_float(metrics.get('confidence_score'))
+        if confidence is not None:
+            parts.append(f'confidence {confidence:.2f}')
         width = metrics.get('width')
         height = metrics.get('height')
         if isinstance(width, int) and isinstance(height, int):
             parts.append(f'size {width}x{height} px')
         relative_position = metrics.get('relative_position')
         if isinstance(relative_position, dict):
-            top = relative_position.get('top')
-            left = relative_position.get('left')
-            if isinstance(top, (int, float)) and isinstance(left, (int, float)):
-                parts.append(f'position top {float(top):.2f}, left {float(left):.2f}')
+            top = _coerce_float(relative_position.get('top'))
+            left = _coerce_float(relative_position.get('left'))
+            if top is not None and left is not None:
+                parts.append(f'position top {top:.2f}, left {left:.2f}')
         organ_summaries.append(', '.join(parts))
 
     if not organ_summaries:
-        if not requested_organs:
-            return 'Segmentation: no structured organ measurements were returned.'
-        organs_text = ', '.join(str(organ) for organ in requested_organs)
-        return f'Segmentation: no structured organ measurements were returned for {organs_text}.'
-    return 'Segmentation: ' + '; '.join(organ_summaries) + '.'
+        return 'No structured organ measurements were returned.'
+    return '; '.join(organ_summaries)
 
 
 def summarize_report_generation_output(raw_output: dict) -> str | None:
-    # report generation 规则：优先 impression，必要时补充不重复的 findings
+    # report_generation 规则：去掉 metadata，succes，cache，保留raw_output
     impression = str(raw_output.get('impression', '')).strip()
     findings = str(raw_output.get('findings', '')).strip()
     if not impression and not findings:
@@ -141,58 +135,104 @@ def summarize_report_generation_output(raw_output: dict) -> str | None:
 
     parts = []
     if impression:
-        parts.append(f'Impression says {impression.rstrip(".")}.')
+        parts.append(f'Impression: {impression.rstrip(".")}.')
     if findings and findings.lower() not in impression.lower():
-        parts.append(f'Findings mention {findings.rstrip(".")}.')
-    return 'Report generation: ' + ' '.join(parts)
+        parts.append(f'Findings: {findings.rstrip(".")}.')
+    return ' '.join(parts)
 
 
 def summarize_web_search_output(raw_output: dict) -> str | None:
-    # web_search 的摘要 for memory_text
+    # web_search 规则：去掉 metadata，succes，cache，保留answer
     answer = str(raw_output.get('answer', '')).strip()
     if not answer:
         return None
-    return f'Web search: {answer}'
+    return answer
 
 
 def summarize_llava_med_output(raw_output: dict) -> str | None:
-    # llava_med_vqa 的摘要 for memory_text
+    # llava_med_output 规则：去掉 metadata，succes，cache，保留answer
     answer = str(raw_output.get('answer', '')).strip()
     if not answer:
         return None
-    return f'Llava-Med: {answer}'
+    return answer
 
 
-def summarize_tool_record(record: dict) -> str | None:
-    tool_name = record['tool_name']
-    raw_output = record['raw_output']
-    if tool_name == 'chest_xray_classification' and isinstance(raw_output, dict):
-        return summarize_classification_output(raw_output)
-    if tool_name == 'chest_xray_segmentation' and isinstance(raw_output, dict):
-        return summarize_segmentation_output(record['args'], raw_output)
-    if tool_name == 'chest_xray_report_generation' and isinstance(raw_output, dict):
-        return summarize_report_generation_output(raw_output)
-    if tool_name == 'web_search' and isinstance(raw_output, dict):
-        return summarize_web_search_output(raw_output)
-    if tool_name == 'llava_med_vqa' and isinstance(raw_output, dict):
-        return summarize_llava_med_output(raw_output)
-    return None
+def tool_record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
+    source = record['source']
+    raw_output = record['raw']
+    text = None
+    if source == 'chest_xray_classification' and isinstance(raw_output, dict):
+        text = summarize_classification_output(raw_output)
+    elif source == 'chest_xray_segmentation' and isinstance(raw_output, dict):
+        text = summarize_segmentation_output(raw_output)
+    elif source == 'chest_xray_report_generation' and isinstance(raw_output, dict):
+        text = summarize_report_generation_output(raw_output)
+    elif source == 'web_search' and isinstance(raw_output, dict):
+        text = summarize_web_search_output(raw_output)
+    elif source == 'llava_med_vqa' and isinstance(raw_output, dict):
+        text = summarize_llava_med_output(raw_output)
+
+    if not text:
+        return []
+    return [{'source': source, 'text': text, 'raw_ref': raw_ref}]
 
 
-def append_memory_text(memory_text: str, new_summaries: list[str]) -> str:
-    # memory_text 为简短自然语言列表
-    unique_summaries = []
-    existing_lines = set(memory_text.splitlines())
-    for summary in new_summaries:
-        line = f'- {summary}'
-        if line not in existing_lines:
-            unique_summaries.append(line)
-            existing_lines.add(line)
+def advise_record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
+    items = []
+    for advise in record.get('raw', []):
+        sentence = str(advise.get('sentence', '')).strip()
+        mistake = str(advise.get('mistake', '')).strip()
+        if not sentence or not mistake:
+            continue
+        items.append({
+            'source': 'advise_organize',
+            'sentence': sentence,
+            'mistake': mistake,
+            'raw_ref': raw_ref,
+        })
+    return items
 
-    if not memory_text:
-        if not unique_summaries:
-            return ''
-        return '\n'.join([MEMORY_HEADER, *unique_summaries])
-    if not unique_summaries:
-        return memory_text
-    return memory_text + '\n' + '\n'.join(unique_summaries)
+
+def judge_record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
+    items = []
+    raw = record.get('raw', {})
+    if not isinstance(raw, dict):
+        return items
+    for claim_id, reason in raw.items():
+        reason_text = str(reason).strip()
+        if not reason_text:
+            continue
+        items.append({
+            'source': 'agent_judge',
+            'claim_id': str(claim_id),
+            'reason': reason_text,
+            'raw_ref': raw_ref,
+        })
+    return items
+
+
+def record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
+    source = record.get('source')
+    if source == 'advise_organize':
+        return advise_record_to_memory_items(record, raw_ref)
+    if source == 'agent_judge':
+        return judge_record_to_memory_items(record, raw_ref)
+    return tool_record_to_memory_items(record, raw_ref)
+
+
+def render_judge_memory_text(memory_list: list[dict]) -> str:
+    rendered_lines = []
+    seen = set()
+    for item in memory_list:
+        source = item.get('source')
+        if source == 'advise_organize':
+            line = f'[Advice] Sentence: "{item["sentence"]}" Mistake: {item["mistake"]}'
+        elif source == 'agent_judge':
+            line = f'[Judge] Claim {item["claim_id"]}: {item["reason"]}'
+        else:
+            line = f'[Tool: {source}] {item["text"]}'
+        if line in seen:
+            continue
+        seen.add(line)
+        rendered_lines.append(line)
+    return '\n'.join(rendered_lines)

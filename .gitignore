@@ -7,6 +7,8 @@ docs/tavily_api_key.txt
 # Runtime logs and traces
 log/
 temp/
+Results_ChestX-Reasoner/
+Results_Med-R1/
 
 # Generated outputs that may contain case text, traces, or model responses
 output*.json

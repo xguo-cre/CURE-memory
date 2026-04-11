@@ -1,12 +1,14 @@
 import unittest
 
 from agent.memory_utils import (
-    append_memory_text,
     build_tool_cache_key,
+    judge_record_to_memory_items,
+    render_judge_memory_text,
     summarize_classification_output,
     summarize_report_generation_output,
     summarize_segmentation_output,
-    summarize_tool_record,
+    tool_record_to_memory_items,
+    advise_record_to_memory_items,
 )
 
 
@@ -19,9 +21,9 @@ class MemoryUtilsTest(unittest.TestCase):
             'metadata': {'note': 'ignore me'},
         })
 
-        self.assertIn('Pleural Effusion (0.82)', summary)
-        self.assertIn('Cardiomegaly (0.74)', summary)
-        self.assertIn('Pneumothorax (0.04)', summary)
+        self.assertIn('Pleural Effusion=0.82', summary)
+        self.assertIn('Cardiomegaly=0.74', summary)
+        self.assertIn('Pneumothorax=0.04', summary)
         self.assertNotIn('metadata', summary)
 
     def test_segmentation_cache_key_normalizes_organs_order(self):
@@ -35,9 +37,8 @@ class MemoryUtilsTest(unittest.TestCase):
         })
         self.assertEqual(key_a, key_b)
 
-    def test_segmentation_summary_is_compact(self):
+    def test_segmentation_summary_is_compact_without_args(self):
         summary = summarize_segmentation_output(
-            {'image_path': 'temp/image.png', 'organs': ['Heart']},
             {
                 'Heart': {
                     'confidence_score': 0.91,
@@ -60,47 +61,56 @@ class MemoryUtilsTest(unittest.TestCase):
             'findings': 'Mild bibasal atelectatic change.',
         })
 
-        self.assertIn('Impression says No acute cardiopulmonary abnormality.', summary)
-        self.assertIn('Findings mention Mild bibasal atelectatic change.', summary)
+        self.assertIn('Impression: No acute cardiopulmonary abnormality.', summary)
+        self.assertIn('Findings: Mild bibasal atelectatic change.', summary)
 
-    def test_append_memory_text_deduplicates_lines(self):
-        memory = append_memory_text('', ['Classification: cached summary.'])
-        memory = append_memory_text(memory, ['Classification: cached summary.'])
+    def test_tool_record_supports_web_search(self):
+        items = tool_record_to_memory_items({
+            'source': 'web_search',
+            'raw': {'answer': 'PEEP can reduce venous return.'},
+        }, raw_ref=0)
 
-        self.assertEqual(memory.count('Classification: cached summary.'), 1)
+        self.assertEqual(items, [{
+            'source': 'web_search',
+            'text': 'PEEP can reduce venous return.',
+            'raw_ref': 0,
+        }])
 
-    def test_classification_summary_accepts_string_scores(self):
-        summary = summarize_classification_output({
-            'Pleural Effusion': '0.82',
-            'Pneumothorax': '0.04',
-            'metadata': {'note': 'ignore me'},
-        })
+    def test_advise_record_expands_into_memory_items(self):
+        items = advise_record_to_memory_items({
+            'source': 'advise_organize',
+            'raw': [{'sentence': 'No pleural effusion is seen.', 'mistake': 'Conflicts with evidence.'}],
+        }, raw_ref=1)
 
-        self.assertIn('Pleural Effusion (0.82)', summary)
-        self.assertIn('Pneumothorax (0.04)', summary)
+        self.assertEqual(items, [{
+            'source': 'advise_organize',
+            'sentence': 'No pleural effusion is seen.',
+            'mistake': 'Conflicts with evidence.',
+            'raw_ref': 1,
+        }])
 
-    def test_segmentation_summary_has_fallback_when_only_metadata_is_returned(self):
-        summary = summarize_segmentation_output(
-            {'image_path': 'temp/image.png', 'organs': ['Heart']},
-            {'metadata': {'img_size': [512, 512]}},
-        )
+    def test_judge_record_expands_into_fallback_memory_items(self):
+        items = judge_record_to_memory_items({
+            'source': 'agent_judge',
+            'raw': {'0': 'Conflicts with available evidence.'},
+        }, raw_ref=2)
 
-        self.assertEqual(summary, 'Segmentation: no structured organ measurements were returned for Heart.')
+        self.assertEqual(items, [{
+            'source': 'agent_judge',
+            'claim_id': '0',
+            'reason': 'Conflicts with available evidence.',
+            'raw_ref': 2,
+        }])
 
-    def test_tool_record_supports_web_search_and_llava_med(self):
-        web_summary = summarize_tool_record({
-            'tool_name': 'web_search',
-            'args': {'query': 'example'},
-            'raw_output': {'answer': 'PEEP can reduce venous return.'},
-        })
-        llava_summary = summarize_tool_record({
-            'tool_name': 'llava_med_vqa',
-            'args': {'question': 'What is shown?'},
-            'raw_output': {'answer': 'There is a left pleural effusion.'},
-        })
+    def test_render_judge_memory_text_deduplicates_lines(self):
+        text = render_judge_memory_text([
+            {'source': 'web_search', 'text': 'PEEP can reduce preload.', 'raw_ref': 0},
+            {'source': 'web_search', 'text': 'PEEP can reduce preload.', 'raw_ref': 1},
+            {'source': 'advise_organize', 'sentence': 'Sentence', 'mistake': 'Reason', 'raw_ref': 2},
+        ])
 
-        self.assertEqual(web_summary, 'Web search: PEEP can reduce venous return.')
-        self.assertEqual(llava_summary, 'Llava-Med: There is a left pleural effusion.')
+        self.assertEqual(text.count('[Tool: web_search] PEEP can reduce preload.'), 1)
+        self.assertIn('[Advice] Sentence: "Sentence" Mistake: Reason', text)
 
 
 if __name__ == '__main__':

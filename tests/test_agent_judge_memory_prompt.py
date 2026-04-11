@@ -48,7 +48,8 @@ class AgentJudgePromptTest(unittest.TestCase):
                 'unreliable_claims': [{'claim': 'There is `cardiomegaly`.'}],
                 'image_path': str(root / 'image.png'),
                 'agent_messages': [],
-                'memory_text': 'Cached tool evidence for this case:\n- Classification: strong positive signals.',
+                'memory_list': [{'source': 'web_search', 'text': 'should stay hidden this round', 'raw_ref': 0}],
+                'judge_memory_text': '[Tool: chest_xray_classification] strong positive signals.',
             }
 
             with patch('nodes.agent_judge.encode_base64_image', return_value={'url': 'data:image/png;base64,mock'}):
@@ -56,7 +57,8 @@ class AgentJudgePromptTest(unittest.TestCase):
 
             self.assertEqual(messages[0].content, 'memory system')
             self.assertIn('Cached tool evidence:', messages[1].content[0]['text'])
-            self.assertIn('Classification: strong positive signals.', messages[1].content[0]['text'])
+            self.assertIn('strong positive signals.', messages[1].content[0]['text'])
+            self.assertNotIn('should stay hidden this round', messages[1].content[0]['text'])
 
     def test_build_agent_input_keeps_base_prompt_without_memory(self):
         try:

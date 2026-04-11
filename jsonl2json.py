@@ -1,7 +1,7 @@
 import json
 
-input_file = 'output_ChestXReasonerOmni.jsonl'
-output_file = 'output_ChestXReasonerOmni.json'
+input_file = 'output_no-memory_SLAKE_Chest.jsonl'
+output_file = 'output_no-memory_SLAKE_Chest.json'
 
 data = []
 
