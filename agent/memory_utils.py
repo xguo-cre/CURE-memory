@@ -177,22 +177,6 @@ def tool_record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
     return [{'source': source, 'text': text, 'raw_ref': raw_ref}]
 
 
-def advise_record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
-    items = []
-    for advise in record.get('raw', []):
-        sentence = str(advise.get('sentence', '')).strip()
-        mistake = str(advise.get('mistake', '')).strip()
-        if not sentence or not mistake:
-            continue
-        items.append({
-            'source': 'advise_organize',
-            'sentence': sentence,
-            'mistake': mistake,
-            'raw_ref': raw_ref,
-        })
-    return items
-
-
 def judge_record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
     items = []
     raw = record.get('raw', {})
@@ -213,8 +197,6 @@ def judge_record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
 
 def record_to_memory_items(record: dict, raw_ref: int) -> list[dict]:
     source = record.get('source')
-    if source == 'advise_organize':
-        return advise_record_to_memory_items(record, raw_ref)
     if source == 'agent_judge':
         return judge_record_to_memory_items(record, raw_ref)
     return tool_record_to_memory_items(record, raw_ref)
@@ -225,9 +207,7 @@ def render_judge_memory_text(memory_list: list[dict]) -> str:
     seen = set()
     for item in memory_list:
         source = item.get('source')
-        if source == 'advise_organize':
-            line = f'[Advice] Sentence: "{item["sentence"]}" Mistake: {item["mistake"]}'
-        elif source == 'agent_judge':
+        if source == 'agent_judge':
             line = f'[Judge] Claim {item["claim_id"]}: {item["reason"]}'
         else:
             line = f'[Tool: {source}] {item["text"]}'

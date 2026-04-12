@@ -29,10 +29,7 @@ class MessagesState(TypedDict, total=False):
     memory_list: list[dict]
     judge_memory_text: str
     pending_tool_records: list[dict]
-    pending_advise_records: list[dict]
     pending_judge_records: list[dict]
-    # memory_node 自己决定下一跳
-    memory_next: str
     # Advise Organize 相关信息
     advises: list
     # LRM Rethink 相关信息

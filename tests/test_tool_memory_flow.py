@@ -59,11 +59,9 @@ class ToolMemoryFlowTest(unittest.TestCase):
             **first_tool_output,
             'memory_raw': [],
             'memory_list': [],
-            'advises': [],
         })
         self.assertEqual(first_memory_output['memory_raw'][0]['source'], 'web_search')
         self.assertEqual(first_memory_output['memory_list'][0]['text'], 'First answer about PEEP.')
-        self.assertEqual(first_memory_output['memory_next'], 'agent_judge_node')
 
         second_state = {
             'agent_messages': [AIMessage(content='', tool_calls=[{
@@ -80,7 +78,6 @@ class ToolMemoryFlowTest(unittest.TestCase):
             **second_tool_output,
             'memory_raw': first_memory_output['memory_raw'],
             'memory_list': first_memory_output['memory_list'],
-            'advises': [],
         })
 
         rendered = render_judge_memory_text(second_memory_output['memory_list'])

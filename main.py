@@ -20,7 +20,7 @@ def parse_args():
     parser.add_argument('--log_dir', type=str, default='log')
 
     # 模型名参数
-    parser.add_argument('--lrm_model_name', type=str, default='/data/LLM_Weights/byrLLCC/ChestX-Reasoner')  # noqa  /data/LLM_Weights/byrLLCC/ChestX-Reasoner /data/LLM_Weights/yuxianglai117/Med-R1  /data/LLM_Weights/JZPeterPan/MedVLM-R1
+    parser.add_argument('--lrm_model_name', type=str, default='/data/LLM_Weights/JZPeterPan/MedVLM-R1')  # noqa  /data/LLM_Weights/byrLLCC/ChestX-Reasoner /data/LLM_Weights/yuxianglai117/Med-R1  /data/LLM_Weights/JZPeterPan/MedVLM-R1
     parser.add_argument('--agent_model_name', type=str, default='qwen3-vl-plus')
     parser.add_argument('--api_model_name', type=str, default='qwen3-30b-a3b-instruct-2507')
     parser.add_argument('--tool_model_dir', type=str, default='/data/usrs/xguo/.torchxrayvision/models_data')  # noqa
@@ -29,16 +29,35 @@ def parse_args():
     # RLM 参数
     # parser.add_argument('--lrm_device', type=str, default='cuda:0')  # 在 vllm 中无效，会默认使用显卡 cuda:0
     parser.add_argument('--max_model_len', type=int, default=4096)
-    parser.add_argument('--gpu_memory_utilization', type=int, default=0.9)
+    parser.add_argument('--gpu_memory_utilization', type=float, default=0.9)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--max_tokens', type=int, default=2048)
     parser.add_argument('--log_probs_k', type=int, default=5)  # noqa
 
     # agent 参数
     parser.add_argument('--agent_device', type=str, default='cuda:1')
+    parser.add_argument('--nli_device', type=str, default=None)
+    parser.add_argument('--context_uq_batch_size', type=int, default=100)
+    parser.add_argument('--safe-runtime', dest='safe_runtime', action='store_true')
+    parser.add_argument('--no-safe-runtime', dest='safe_runtime', action='store_false')
+    parser.set_defaults(safe_runtime=False)
     parser.add_argument('--agent_temp_dir', type=str, default='temp')
     parser.add_argument('--maximum_rethink_times', type=int, default=3)
     return parser.parse_args()
+
+
+def apply_runtime_profile(args):
+    """Apply conservative runtime defaults without skipping any workflow nodes."""
+    if args.safe_runtime:
+        # Keep enough KV-cache budget for the multimodal vLLM engine while
+        # still reducing later-node pressure by moving NLI work off GPU.
+        args.gpu_memory_utilization = max(args.gpu_memory_utilization, 0.85)
+        args.context_uq_batch_size = min(args.context_uq_batch_size, 16)
+        if args.nli_device is None:
+            args.nli_device = 'cpu'
+    elif args.nli_device is None:
+        args.nli_device = args.agent_device
+    return args
 
 
 def configure_runtime_env():
@@ -124,7 +143,7 @@ def run(args, agent_cls=None):
 
 def main():
     configure_runtime_env()
-    args = parse_args()
+    args = apply_runtime_profile(parse_args())
     run(args)
 
 

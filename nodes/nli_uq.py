@@ -2,9 +2,11 @@ import torch
 
 
 class NLITasklUQ:
-    def __init__(self, tokenizer, model):
+    def __init__(self, tokenizer, model, batch_size: int = 100, ratio: float = 0.2):
         self.tokenizer = tokenizer
         self.model = model
+        self.batch_size = batch_size
+        self.ratio = ratio
 
     @torch.inference_mode()
     def nli_pred(self, premise: list[str], hypothesis: list[str]):
@@ -59,8 +61,13 @@ class NLITasklUQ:
             conflict_pairs = [pair for pair in conflict_pairs if top_idx not in pair]
         return unreliable_ids
 
-    def run(self, atomic_claims: list[dict], batch_size: int = 100, ratio: float = 0.2) -> set[int]:
+    def run(self, atomic_claims: list[dict], batch_size: int | None = None,
+            ratio: float | None = None) -> set[int]:
         """基于 NLI 模型交叉判定所有原子声明的关系，记录产生矛盾的双方原子声明，将矛盾次数多的原子声明标记为不可靠"""
+        if batch_size is None:
+            batch_size = self.batch_size
+        if ratio is None:
+            ratio = self.ratio
         atomic_claims_text = [claim['claim'].replace('`', '') for claim in atomic_claims]
 
         # 预生成所有需要对比的索引组合

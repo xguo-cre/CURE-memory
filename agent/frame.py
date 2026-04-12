@@ -25,6 +25,7 @@ from agent.memory_utils import (
     build_tool_cache_key,
     format_tool_output_content,
     is_cacheable_tool,
+    record_to_memory_items,
     render_judge_memory_text,
 )
 from tools import *
@@ -82,9 +83,13 @@ class Agent:
             nli_model_name = os.path.join(args.hf_model_dir, 'microsoft/deberta-large-mnli')  # noqa
             nli_tokenizer = AutoTokenizer.from_pretrained(nli_model_name)  # noqa
             nli_model = AutoModelForSequenceClassification.from_pretrained(nli_model_name)
-            nli_model.to(args.agent_device).eval()
+            nli_model.to(args.nli_device).eval()
             self.claim_level_uq = CCPAnalyzer(nli_tokenizer, nli_model, self.beam_engine)
-            self.context_level_uq = NLITasklUQ(nli_tokenizer, nli_model)
+            self.context_level_uq = NLITasklUQ(
+                nli_tokenizer,
+                nli_model,
+                batch_size=args.context_uq_batch_size,
+            )
 
         self.agent = self._build_workflow()
 
@@ -117,16 +122,9 @@ class Agent:
                                             path_map=['tool_call_node', 'advise_organize_node'])
         if self.memory_enabled:
             agent_builder.add_edge(start_key='tool_call_node', end_key='memory_node')
-            agent_builder.add_edge(start_key='advise_organize_node', end_key='memory_node')
-            agent_builder.add_conditional_edges(
-                source='memory_node',
-                path=self.after_memory,
-                path_map={
-                    'agent_judge_node': 'agent_judge_node',
-                    'lrm_rethink_node': 'lrm_rethink_node',
-                    '__end__': END,
-                },
-            )
+            agent_builder.add_edge(start_key='memory_node', end_key='agent_judge_node')
+            agent_builder.add_conditional_edges(source='advise_organize_node', path=self.should_rethink,
+                                                path_map=['lrm_rethink_node', END])
         else:
             agent_builder.add_edge(start_key='tool_call_node', end_key='agent_judge_node')
             agent_builder.add_conditional_edges(source='advise_organize_node', path=self.should_rethink,
@@ -287,7 +285,6 @@ class Agent:
         if not incorrect_dict or not isinstance(incorrect_dict, dict):
             return {
                 'advises': [],
-                'pending_advise_records': [],
                 'pending_judge_records': [],
             }
 
@@ -301,12 +298,9 @@ class Agent:
             advises.append({'sentence': sentence_text, 'mistake': v})
         output = {
             'advises': advises,
-            'pending_advise_records': [],
             'pending_judge_records': [],
         }
-        if advises:
-            output['pending_advise_records'] = [{'source': 'advise_organize', 'raw': advises}]
-        elif state.get('agent_times', 0) > 1:
+        if incorrect_dict:
             output['pending_judge_records'] = [{'source': 'agent_judge', 'raw': incorrect_dict}]
         return output
 
@@ -315,6 +309,7 @@ class Agent:
         io_text, io_ids, token_dicts = self.lrm_engine.run(lrm_messages)
         lrm_messages.add(role='assistant', text=io_text[1])
         del state['agent_messages'], state['agent_times']
+
         output = {
             'lrm_messages': lrm_messages,
             'io_ids': io_ids,
@@ -322,7 +317,18 @@ class Agent:
             'rethink_times': state.get('rethink_times', 0) + 1,
         }
         if self.memory_enabled:
-            output['judge_memory_text'] = render_judge_memory_text(state.get('memory_list', []))
+            memory_raw = list(state.get('memory_raw', []))
+            memory_list = list(state.get('memory_list', []))
+            for record in state.get('pending_judge_records', []):
+                raw_ref = len(memory_raw)
+                memory_raw.append(record)
+                memory_list.extend(record_to_memory_items(record, raw_ref))
+            output.update({
+                'memory_raw': memory_raw,
+                'memory_list': memory_list,
+                'pending_judge_records': [],
+                'judge_memory_text': render_judge_memory_text(memory_list),
+            })
         return output
 
     @staticmethod
@@ -336,10 +342,6 @@ class Agent:
         if state['advises']:
             return 'lrm_rethink_node'
         return END
-
-    @staticmethod
-    def after_memory(state: MessagesState):
-        return state.get('memory_next', '__end__')
 
     def maximum_rethink(self, state: MessagesState):
         if state['rethink_times'] < self.args.maximum_rethink_times:
@@ -396,11 +398,9 @@ class Agent:
         elif node_name == 'memory_node':
             summary['memory_raw_count'] = len(output.get('memory_raw', []))
             summary['memory_list_count'] = len(output.get('memory_list', []))
-            summary['memory_next'] = output.get('memory_next', '')
         elif node_name == 'advise_organize_node':
             summary['advise_count'] = len(output.get('advises', []))
             summary['advises'] = output.get('advises', [])
-            summary['pending_advise_records'] = output.get('pending_advise_records', [])
             summary['pending_judge_records'] = output.get('pending_judge_records', [])
         return summary
 
@@ -433,7 +433,6 @@ class Agent:
                 'memory_list': [],
                 'judge_memory_text': '',
                 'pending_tool_records': [],
-                'pending_advise_records': [],
                 'pending_judge_records': [],
             })
 

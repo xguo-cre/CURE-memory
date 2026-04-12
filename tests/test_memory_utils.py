@@ -8,7 +8,6 @@ from agent.memory_utils import (
     summarize_report_generation_output,
     summarize_segmentation_output,
     tool_record_to_memory_items,
-    advise_record_to_memory_items,
 )
 
 
@@ -76,19 +75,6 @@ class MemoryUtilsTest(unittest.TestCase):
             'raw_ref': 0,
         }])
 
-    def test_advise_record_expands_into_memory_items(self):
-        items = advise_record_to_memory_items({
-            'source': 'advise_organize',
-            'raw': [{'sentence': 'No pleural effusion is seen.', 'mistake': 'Conflicts with evidence.'}],
-        }, raw_ref=1)
-
-        self.assertEqual(items, [{
-            'source': 'advise_organize',
-            'sentence': 'No pleural effusion is seen.',
-            'mistake': 'Conflicts with evidence.',
-            'raw_ref': 1,
-        }])
-
     def test_judge_record_expands_into_fallback_memory_items(self):
         items = judge_record_to_memory_items({
             'source': 'agent_judge',
@@ -106,11 +92,11 @@ class MemoryUtilsTest(unittest.TestCase):
         text = render_judge_memory_text([
             {'source': 'web_search', 'text': 'PEEP can reduce preload.', 'raw_ref': 0},
             {'source': 'web_search', 'text': 'PEEP can reduce preload.', 'raw_ref': 1},
-            {'source': 'advise_organize', 'sentence': 'Sentence', 'mistake': 'Reason', 'raw_ref': 2},
+            {'source': 'agent_judge', 'claim_id': '0', 'reason': 'Conflicts with evidence.', 'raw_ref': 2},
         ])
 
         self.assertEqual(text.count('[Tool: web_search] PEEP can reduce preload.'), 1)
-        self.assertIn('[Advice] Sentence: "Sentence" Mistake: Reason', text)
+        self.assertIn('[Judge] Claim 0: Conflicts with evidence.', text)
 
 
 if __name__ == '__main__':

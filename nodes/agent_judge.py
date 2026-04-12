@@ -9,7 +9,7 @@ def build_agent_input(state, prompt_file):
     unreliable_claims = {str(i): item['claim'].replace('`', '') for i, item in enumerate(state['unreliable_claims'])}
     image_url = encode_base64_image(state['image_path'])
     prompts = load_prompts_from_file(prompt_file)
-    use_memory = 'judge_memory_text' in state
+    use_memory = bool(state.get('judge_memory_text', '').strip())
     system_key = 'agent_judge_system_with_memory' if use_memory else 'agent_judge_system'
     user_key = 'agent_judge_user_with_memory' if use_memory else 'agent_judge_user'
     template_kwargs = {
