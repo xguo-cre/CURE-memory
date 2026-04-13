@@ -9,6 +9,7 @@ log/
 temp/
 Results_ChestX-Reasoner/
 Results_Med-R1/
+batch_runs/
 
 # Generated outputs that may contain case text, traces, or model responses
 output*.json
