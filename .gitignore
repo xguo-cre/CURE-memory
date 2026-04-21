@@ -3,6 +3,10 @@ docs/api_key.txt
 docs/tavily_api_key.txt
 .env
 .env.*
+*.pem
+*.key
+*secret*
+*token*
 
 # Runtime logs and traces
 log/
@@ -10,6 +14,10 @@ temp/
 Results_ChestX-Reasoner/
 Results_Med-R1/
 batch_runs/
+
+# Python caches
+__pycache__/
+*.py[cod]
 
 # Generated outputs that may contain case text, traces, or model responses
 output*.json
