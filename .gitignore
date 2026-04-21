@@ -22,7 +22,10 @@ __pycache__/
 # Generated outputs that may contain case text, traces, or model responses
 output*.json
 output*.jsonl
+metric*.json
 scripts/output*.json
 scripts/output*.jsonl
+scripts/memory_*.json
 memory_flaut/output*.json
 memory_flaut/output*.jsonl
+memory_flaut/metric*.json
