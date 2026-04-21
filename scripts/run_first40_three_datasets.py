@@ -20,10 +20,20 @@ DATASET_PRESETS = {
         'metadata_path': '/data/processed/MedXpertQA-CXR/metadata.json',
         'slug': 'MedXpertQA-CXR',
     },
+     'medxpert_rad': {
+        'image_root': '/data/processed/MedXpert_radiology/images',
+        'metadata_path': '/data/processed/MedXpert_radiology/metadata.json',
+        'slug': 'MedXpert_radiology',
+    },
     'omni': {
         'image_root': '/data/processed/OmniMedVQA-CXR-300/images',
         'metadata_path': '/data/processed/OmniMedVQA-CXR-300/metadata.json',
         'slug': 'OmniMedVQA-CXR-300',
+    },
+    'slake': {
+        'image_root': '/data/processed/SLAKE-CXR-test/images',
+        'metadata_path': '/data/processed/SLAKE-CXR-test/metadata.json',
+        'slug': 'SLAKE-CXR-test',
     },
 }
 
@@ -32,13 +42,13 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description='Run the first N cases of three datasets with and without memory.'
     )
-    parser.add_argument('--limit', type=int, default=45, help='Number of cases to keep from each dataset.')
+    parser.add_argument('--limit', type=int, default=80, help='Number of cases to keep from each dataset.')
     parser.add_argument(
         '--datasets',
         nargs='+',
         choices=sorted(DATASET_PRESETS.keys()),
-        default=['mimic', 'medxpert', 'omni'],
-        help='Dataset presets to run. Defaults to all three.',
+        default=['mimic', 'medxpert', 'omni', 'slake'],
+        help='Dataset presets to run. Defaults to all four.',
     )
     parser.add_argument(
         '--modes',

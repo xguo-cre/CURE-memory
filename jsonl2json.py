@@ -1,7 +1,7 @@
 import json
 
-input_file = 'output_MedVLM_memory_Omni.jsonl'
-output_file = 'output_MedVLM_memory_Omni.json'
+input_file = 'batch_runs/outputs/MedVLM-R1/output_MedVLM-R1_MedXpert.jsonl'
+output_file = 'batch_runs/outputs/MedVLM-R1/output_MedVLM-R1_MedXpert.json'
 
 data = []
 
